@@ -59,7 +59,7 @@ export const Resume = ({ isExporting = false }: { isExporting?: boolean }) => {
                             Chris Brown
                         </h1>
                         <p className="text-lime-400 font-mono text-sm uppercase font-black mt-2">
-                            Engineering Manager | Full-Stack Developer
+                            Product & Engineering Manager
                         </p>
                         <div className="flex items-center justify-center gap-4 mt-4 text-slate-400 text-xs font-bold uppercase tracking-widest">
                             <span className="flex items-center gap-1">

@@ -231,7 +231,7 @@ export default function ResumePage() {
             pdf.text("CHRIS BROWN", margin, y);
             y += 28;
 
-            t("Engineering Manager  |  Full-Stack Developer", {
+            t("Full-Stack Developer", {
                 size: 10,
                 r: 70,
                 g: 70,

@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
     title: "Chris Brown Portfolio",
     description:
-        "Technical Product Leader | Engineering Manager | Full-Stack (Next.js/TS) | Building Data-Driven SaaS Platforms",
+        "Full-Stack Developer (Next.js/TS) | Building AI Agents & Data-Driven SaaS Platforms",
 };
 
 export default function RootLayout({

@@ -92,7 +92,7 @@ export default function ResumePage() {
             });
             const pageW = pdf.internal.pageSize.getWidth();
             const pageH = pdf.internal.pageSize.getHeight();
-            const margin = 56;
+            const margin = 44;
             const contentW = pageW - margin * 2;
             let y = margin;
 
@@ -132,7 +132,7 @@ export default function ResumePage() {
                     str,
                     contentW - indent,
                 ) as string[];
-                const lh = size * 1.35;
+                const lh = size * 1.3;
                 checkBreak(lines.length * lh + after);
                 pdf.text(lines, margin + indent, y);
                 y += lines.length * lh + after;
@@ -169,7 +169,7 @@ export default function ResumePage() {
                     indent = 0,
                     after = 5,
                 } = opts;
-                const lh = labelSize * 1.35;
+                const lh = labelSize * 1.3;
                 checkBreak(lh + after);
                 pdf.setFontSize(labelSize);
                 pdf.setFont("helvetica", labelStyle);
@@ -185,7 +185,7 @@ export default function ResumePage() {
             // Bullet
             const bullet = (str: string, indent = 18) => {
                 const size = 9.5;
-                const lh = size * 1.35;
+                const lh = size * 1.3;
                 const textX = margin + indent + 8;
                 const lines = pdf.splitTextToSize(
                     str,

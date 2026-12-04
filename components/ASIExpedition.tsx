@@ -16,7 +16,7 @@ import Modal from "./Modal";
 export const asiRoles = [
     {
         id: "dev-manager",
-        title: "Development Manager",
+        title: "Technical Lead - Front End and Agents",
         period: "Jun 2023 - Present",
         type: "Permanent Full-time",
         sections: [

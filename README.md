@@ -34,3 +34,18 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Private finance dashboard (`/finance`)
+
+Only the Google account in `FINANCE_OWNER_EMAIL` can open it. Bank data comes from [SimpleFIN](https://beta-bridge.simplefin.org) or CSV files.
+
+1. Copy `.env.example` to `.env.local` and fill it in.
+2. Create the tables: `npm run finance:schema`
+3. Add the same variables to Vercel (Production only), **except** `OLLAMA_URL` and `OLLAMA_MODEL`. Set `NEXTAUTH_URL` to the live site address.
+4. Deploy, open `/finance`, and paste a SimpleFIN setup token under Settings. It then syncs daily.
+
+Keep a copy of `FINANCE_ENCRYPTION_KEY`, and use the same one locally and on Vercel. If it is lost, connect SimpleFIN again with a new token.
+
+AI chat works only on your own computer: install [Ollama](https://ollama.com), run `ollama pull qwen3:8b`, then `npm run dev` and open <http://localhost:3000/finance>.
+
+Tests: `npm test`

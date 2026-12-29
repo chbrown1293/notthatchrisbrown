@@ -1,0 +1,362 @@
+"use client";
+
+import { syncNow } from "@/app/finance/actions";
+import {
+    addDays,
+    CATEGORIES,
+    filterTransactions,
+    formatCents,
+    groupTotals,
+    merchantOf,
+    monthRange,
+    totals,
+    type Account,
+    type Filter,
+    type Rule,
+    type Transaction,
+} from "@/lib/finance/core";
+import type { SyncStatus } from "@/lib/finance/simplefin";
+import { LogOut, RefreshCw, X } from "lucide-react";
+import { signOut } from "next-auth/react";
+import { useMemo, useState, useTransition } from "react";
+import { Chat } from "./Chat";
+import { MonthlyChart, RankedBars } from "./Charts";
+import { Settings } from "./Settings";
+import { Transactions } from "./Transactions";
+import { card, field, quiet } from "./ui";
+
+const TABS = ["Overview", "Chat", "Settings"] as const;
+
+function presets(today: string) {
+    const month = today.slice(0, 7);
+    const lastMonth = addDays(`${month}-01`, -1).slice(0, 7);
+    return {
+        "This month": { from: `${month}-01`, to: today },
+        "Last month": monthRange(lastMonth),
+        "Last 90 days": { from: addDays(today, -89), to: today },
+        "This year": { from: `${today.slice(0, 4)}-01-01`, to: today },
+        "Last 12 months": { from: addDays(today, -364), to: today },
+        "All time": { from: undefined, to: undefined },
+    } as Record<string, { from?: string; to?: string }>;
+}
+
+export function Dashboard({
+    accounts,
+    transactions,
+    rules,
+    connected,
+    syncStatus,
+    today,
+    chatEnabled,
+}: {
+    accounts: Account[];
+    transactions: Transaction[];
+    rules: Rule[];
+    connected: boolean;
+    syncStatus: SyncStatus | null;
+    today: string;
+    chatEnabled: boolean;
+}) {
+    const ranges = useMemo(() => presets(today), [today]);
+    const [tab, setTab] = useState<(typeof TABS)[number]>(
+        accounts.length ? "Overview" : "Settings",
+    );
+    const [filter, setFilter] = useState<Filter>(ranges["Last 90 days"]);
+    const visible = accounts.filter((a) => !a.hidden);
+    const currencies = [...new Set(visible.map((a) => a.currency))].sort();
+    const [picked, setCurrency] = useState("CAD");
+    const currency = currencies.includes(picked) ? picked : (currencies[0] ?? "CAD");
+    const [syncing, startSync] = useTransition();
+    const [note, setNote] = useState("");
+
+    const change = (f: Partial<Filter>) => setFilter((old) => ({ ...old, ...f }));
+    const toggle = (key: "category" | "merchant", value: string) =>
+        change({ [key]: filter[key] === value ? undefined : value });
+
+    // ponytail: recomputed on every render; wrap in useMemo if typing ever feels slow.
+    const view = (() => {
+        const ids = new Set(
+            accounts.filter((a) => a.currency === currency).map((a) => a.id),
+        );
+        const mine = transactions.filter((t) => ids.has(t.accountId));
+        const rows = filterTransactions(mine, filter);
+        const ranked = (f: Filter, key: (t: Transaction) => string, limit: number) =>
+            groupTotals(filterTransactions(mine, f), key)
+                .filter((g) => g.spending > 0)
+                .sort((a, b) => b.spending - a.spending)
+                .slice(0, limit);
+        return {
+            rows,
+            sum: totals(rows),
+            months: groupTotals(rows, (t) => t.date.slice(0, 7)).sort((a, b) =>
+                a.name.localeCompare(b.name),
+            ),
+            // Each list ignores its own filter so you can switch between bars.
+            categories: ranked({ ...filter, category: undefined }, (t) => t.category, 20),
+            merchants: ranked(
+                { ...filter, merchant: undefined },
+                (t) => merchantOf(t.description),
+                12,
+            ),
+        };
+    })();
+
+    const range =
+        Object.keys(ranges).find(
+            (k) => ranges[k].from === filter.from && ranges[k].to === filter.to,
+        ) ?? "Custom";
+    const { income, spending, net } = view.sum;
+    const chips = (["category", "merchant", "search"] as const).filter((k) => filter[k]);
+
+    return (
+        <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
+            <header className="flex flex-wrap items-center justify-between gap-3">
+                <h1 className="text-2xl font-black">Finance</h1>
+                <div className="flex gap-2">
+                    {connected && (
+                        <button
+                            className={quiet}
+                            disabled={syncing}
+                            onClick={() =>
+                                startSync(async () => setNote((await syncNow()).message))
+                            }
+                        >
+                            <RefreshCw size={16} className={syncing ? "animate-spin" : ""} />
+                            {syncing ? "Syncing…" : "Sync now"}
+                        </button>
+                    )}
+                    <button
+                        className={quiet}
+                        aria-label="Sign out"
+                        onClick={() => signOut({ callbackUrl: "/finance" })}
+                    >
+                        <LogOut size={16} />
+                    </button>
+                </div>
+            </header>
+
+            {note && (
+                <p role="status" className="text-sm text-slate-300">
+                    {note}
+                </p>
+            )}
+            {!!syncStatus?.problems.length && (
+                <div
+                    role="alert"
+                    className="rounded-xl border border-orange-400/50 p-3 text-sm text-orange-200"
+                >
+                    <p className="font-bold">
+                        The last bank sync had a problem, so some numbers may be out of date.
+                    </p>
+                    <ul className="list-inside list-disc">
+                        {syncStatus.problems.map((p, i) => (
+                            <li key={i}>{p}</li>
+                        ))}
+                    </ul>
+                    <a
+                        className="underline"
+                        href="https://beta-bridge.simplefin.org/my-account"
+                        target="_blank"
+                        rel="noreferrer"
+                    >
+                        Fix it on SimpleFIN
+                    </a>
+                </div>
+            )}
+
+            <nav className="flex gap-2">
+                {TABS.map((t) => (
+                    <button
+                        key={t}
+                        aria-current={tab === t ? "page" : undefined}
+                        className={`${quiet} ${tab === t ? "bg-white/15 font-bold" : ""}`}
+                        onClick={() => setTab(t)}
+                    >
+                        {t}
+                    </button>
+                ))}
+            </nav>
+
+            {tab === "Settings" && (
+                <Settings accounts={accounts} rules={rules} connected={connected} />
+            )}
+            {/* Kept mounted so switching tabs doesn't lose the conversation. */}
+            <div hidden={tab !== "Chat"}>
+                <Chat enabled={chatEnabled} currency={currency} />
+            </div>
+
+            {tab === "Overview" && (
+                <>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <select
+                            aria-label="Date range"
+                            className={field}
+                            value={range}
+                            onChange={(e) => change(ranges[e.target.value])}
+                        >
+                            {Object.keys(ranges).map((k) => (
+                                <option key={k}>{k}</option>
+                            ))}
+                            <option disabled>Custom</option>
+                        </select>
+                        <input
+                            type="date"
+                            aria-label="From"
+                            className={field}
+                            value={filter.from ?? ""}
+                            onChange={(e) => change({ from: e.target.value || undefined })}
+                        />
+                        <input
+                            type="date"
+                            aria-label="To"
+                            className={field}
+                            value={filter.to ?? ""}
+                            onChange={(e) => change({ to: e.target.value || undefined })}
+                        />
+                        <select
+                            aria-label="Account"
+                            className={`${field} max-w-48`}
+                            value={filter.accountId ?? ""}
+                            onChange={(e) =>
+                                change({ accountId: e.target.value || undefined })
+                            }
+                        >
+                            <option value="">All accounts</option>
+                            {visible
+                                .filter((a) => a.currency === currency)
+                                .map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                        {a.institution} {a.name}
+                                    </option>
+                                ))}
+                        </select>
+                        <select
+                            aria-label="Category"
+                            className={`${field} max-w-48`}
+                            value={filter.category ?? ""}
+                            onChange={(e) =>
+                                change({ category: e.target.value || undefined })
+                            }
+                        >
+                            <option value="">All categories</option>
+                            {CATEGORIES.map((c) => (
+                                <option key={c}>{c}</option>
+                            ))}
+                        </select>
+                        {currencies.length > 1 && (
+                            <select
+                                aria-label="Currency"
+                                className={field}
+                                value={currency}
+                                onChange={(e) => {
+                                    setCurrency(e.target.value);
+                                    change({ accountId: undefined });
+                                }}
+                            >
+                                {currencies.map((c) => (
+                                    <option key={c}>{c}</option>
+                                ))}
+                            </select>
+                        )}
+                        <input
+                            type="search"
+                            aria-label="Search descriptions"
+                            placeholder="Search"
+                            className={`${field} min-w-32 flex-1`}
+                            value={filter.search ?? ""}
+                            onChange={(e) => change({ search: e.target.value || undefined })}
+                        />
+                    </div>
+                    {!!chips.length && (
+                        <div className="flex flex-wrap gap-2">
+                            {chips.map((k) => (
+                                <button
+                                    key={k}
+                                    className={quiet}
+                                    aria-label={`Clear ${k} filter`}
+                                    onClick={() => change({ [k]: undefined })}
+                                >
+                                    {filter[k]} <X size={14} />
+                                </button>
+                            ))}
+                        </div>
+                    )}
+
+                    <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                        {[
+                            ["Income", formatCents(income, currency)],
+                            ["Spending", formatCents(spending, currency)],
+                            ["Net", formatCents(net, currency)],
+                            [
+                                "Savings rate",
+                                income > 0 ? `${Math.round((net / income) * 100)}%` : "n/a",
+                            ],
+                        ].map(([label, value]) => (
+                            <div key={label} className={card}>
+                                <dt className="text-sm text-slate-400">{label}</dt>
+                                <dd className="text-xl font-semibold sm:text-2xl">{value}</dd>
+                            </div>
+                        ))}
+                    </dl>
+                    <p className="text-xs text-slate-400">
+                        Transfers and card payments aren&apos;t counted. Spending is net of
+                        refunds.
+                        {syncStatus &&
+                            ` Last sync: ${new Date(syncStatus.at).toLocaleString("en-CA", { timeZone: "America/Toronto", dateStyle: "medium", timeStyle: "short" })}`}
+                    </p>
+
+                    <MonthlyChart
+                        months={view.months}
+                        currency={currency}
+                        onPick={(m) => change(monthRange(m))}
+                    />
+                    <div className="grid gap-4 md:grid-cols-2">
+                        <RankedBars
+                            title="Spending by category"
+                            rows={view.categories}
+                            currency={currency}
+                            selected={filter.category}
+                            onPick={(c) => toggle("category", c)}
+                        />
+                        <RankedBars
+                            title="Top merchants"
+                            rows={view.merchants}
+                            currency={currency}
+                            selected={filter.merchant}
+                            onPick={(m) => toggle("merchant", m)}
+                        />
+                    </div>
+
+                    <section className={card}>
+                        <h2 className="mb-3 font-bold">Balances</h2>
+                        <ul className="divide-y divide-white/5 text-sm">
+                            {visible.map((a) => (
+                                <li key={a.id} className="flex justify-between gap-3 py-2">
+                                    <span>
+                                        {a.name}
+                                        <span className="block text-xs text-slate-400">
+                                            {a.institution || "CSV"}
+                                            {a.balanceDate && ` · as of ${a.balanceDate}`}
+                                        </span>
+                                    </span>
+                                    <span className="tabular-nums">
+                                        {a.balanceCents === null
+                                            ? "Not available"
+                                            : formatCents(a.balanceCents, a.currency)}
+                                    </span>
+                                </li>
+                            ))}
+                        </ul>
+                    </section>
+
+                    <Transactions
+                        key={JSON.stringify(filter)}
+                        rows={view.rows}
+                        accounts={accounts}
+                        currency={currency}
+                    />
+                </>
+            )}
+        </main>
+    );
+}

@@ -1,8 +1,12 @@
 "use client";
 
+import { saveDashboard } from "@/app/finance/actions";
 import type { AiConfig } from "@/lib/finance/chat";
+import type { Context } from "@/lib/finance/dashboard";
+import type { DashboardDraft } from "@/lib/finance/dashboardSchema";
 import { Send, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { Blocks } from "./Blocks";
 import { button, card, field, quiet } from "./ui";
 
 type Message = {
@@ -16,10 +20,12 @@ const IDEAS = [
     "Where did my money go last month?",
     "What could I cut to save $300 a month?",
     "Which subscriptions am I paying for?",
+    "Make a dashboard of my spending by tag and month",
 ];
 
 const describe = (name: string, args: Record<string, unknown>) =>
     `${name.replaceAll("_", " ")} ${Object.entries(args)
+        .filter(([, v]) => typeof v !== "object")
         .map(([k, v]) => `${k}: ${v}`)
         .join(", ")}`.trim();
 
@@ -29,7 +35,21 @@ const PROVIDERS = {
     ollama: "everything stays on this computer",
 };
 
-export function Chat({ ai, currency }: { ai: AiConfig | string; currency: string }) {
+export function Chat({
+    ai,
+    context,
+    preview,
+    onPreview,
+    onSaved,
+}: {
+    ai: AiConfig | string;
+    context: Context;
+    preview: DashboardDraft | null;
+    onPreview: (d: DashboardDraft | null) => void;
+    onSaved: (id: string) => void;
+}) {
+    const [saving, setSaving] = useState(false);
+    const [saveError, setSaveError] = useState("");
     const [messages, setMessages] = useState<Message[]>([]);
     const [input, setInput] = useState("");
     const [busy, setBusy] = useState(false);
@@ -67,7 +87,8 @@ export function Chat({ ai, currency }: { ai: AiConfig | string; currency: string
                 headers: { "Content-Type": "application/json" },
                 signal: abort.current.signal,
                 body: JSON.stringify({
-                    currency,
+                    currency: context.currency,
+                    preview,
                     messages: history
                         .filter((m) => m.content)
                         .map(({ role, content }) => ({ role, content })),
@@ -87,7 +108,10 @@ export function Chat({ ai, currency }: { ai: AiConfig | string; currency: string
                     if (e.type === "text") show({ content: reply.content + e.text });
                     else if (e.type === "tool")
                         show({ lookups: [...reply.lookups!, describe(e.name, e.args)] });
-                    else show({ error: e.text });
+                    else if (e.type === "preview") {
+                        setSaveError("");
+                        onPreview(e.preview);
+                    } else show({ error: e.text });
                 }
             }
         } catch (e) {
@@ -97,7 +121,20 @@ export function Chat({ ai, currency }: { ai: AiConfig | string; currency: string
         setBusy(false);
     }
 
+    async function save(draft: DashboardDraft) {
+        setSaving(true);
+        const r = await saveDashboard(draft).catch(() => ({
+            ok: false,
+            message: "Couldn't save. Try again.",
+            id: undefined,
+        }));
+        setSaving(false);
+        setSaveError(r.ok ? "" : r.message);
+        if (r.ok && r.id) onSaved(r.id);
+    }
+
     return (
+        <div className="space-y-4">
         <section className={`${card} flex flex-col`}>
             <h2 className="mb-1 font-bold">Chat</h2>
             <p className="mb-4 text-sm text-slate-400">
@@ -180,5 +217,38 @@ export function Chat({ ai, currency }: { ai: AiConfig | string; currency: string
                 )}
             </form>
         </section>
+            {preview && (
+                <section aria-label="Dashboard preview" className="space-y-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="mr-auto font-bold">
+                            {preview.id ? "Editing" : "Preview"}: {preview.name}
+                        </h2>
+                        <button
+                            className={button}
+                            disabled={busy || saving}
+                            onClick={() => save(preview)}
+                        >
+                            {saving ? "Saving…" : "Save"}
+                        </button>
+                        <button
+                            className={quiet}
+                            disabled={busy || saving}
+                            onClick={() => onPreview(null)}
+                        >
+                            Discard
+                        </button>
+                    </div>
+                    <p className="text-sm text-slate-400">
+                        Not saved yet. Ask for changes above, or save it to your Dashboards tab.
+                    </p>
+                    {saveError && (
+                        <p role="alert" className="text-sm text-orange-300">
+                            {saveError}
+                        </p>
+                    )}
+                    <Blocks blocks={preview.blocks} context={context} />
+                </section>
+            )}
+        </div>
     );
 }

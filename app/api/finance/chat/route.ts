@@ -1,6 +1,14 @@
 import { signedInAsOwner } from "@/lib/auth";
-import { aiConfig, runTool, systemPrompt } from "@/lib/finance/chat";
-import { getAccounts, getSetting, getTags, getTransactions, pool } from "@/lib/finance/db";
+import {
+    aiConfig,
+    draftDashboard,
+    getDashboardTool,
+    runTool,
+    systemPrompt,
+    type Dashboards,
+} from "@/lib/finance/chat";
+import { dashboardInput } from "@/lib/finance/dashboardSchema";
+import { getAccounts, getDashboards, getSetting, getTags, getTransactions, pool } from "@/lib/finance/db";
 import { answer, explain, type ChatMessage } from "@/lib/finance/providers";
 import { today } from "@/lib/finance/today";
 
@@ -34,13 +42,20 @@ export async function POST(request: Request) {
         return new Response("Bad request", { status: 400 });
 
     const db = pool();
-    const [accounts, everything, tags, about] = await Promise.all([
+    const [accounts, everything, tags, about, saved] = await Promise.all([
         getAccounts(db),
         getTransactions(db),
         getTags(db),
         getSetting(db, "about"),
+        getDashboards(db),
     ]);
     const currency = body.currency === "USD" ? "USD" : "CAD";
+
+    const context = { accounts, transactions: everything, tags, currency, today: today() };
+    const dashboards: Dashboards = {
+        saved,
+        preview: dashboardInput.safeParse(body.preview).data ?? null,
+    };
 
     const encoder = new TextEncoder();
     const abort = new AbortController();
@@ -52,12 +67,22 @@ export async function POST(request: Request) {
             };
             try {
                 await answer(config, {
-                    system: systemPrompt(today(), currency, everything, tags, about ?? ""),
+                    system: systemPrompt(today(), currency, everything, tags, about ?? "", dashboards),
                     messages,
                     signal: abort.signal,
                     onText: (text) => send({ type: "text", text }),
                     runTool: (name, args) => {
                         send({ type: "tool", name, args });
+                        if (name === "get_dashboard")
+                            return JSON.stringify(getDashboardTool(args.id, dashboards));
+                        if (name === "preview_dashboard") {
+                            const { draft, result } = draftDashboard(args, context, dashboards);
+                            if (draft) {
+                                dashboards.preview = draft;
+                                send({ type: "preview", preview: draft });
+                            }
+                            return JSON.stringify(result);
+                        }
                         return JSON.stringify(
                             runTool(name, args, accounts, everything, currency, tags),
                         );

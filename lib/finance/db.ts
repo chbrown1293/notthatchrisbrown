@@ -15,6 +15,8 @@ import {
     type TagNames,
     type Transaction,
 } from "./core.ts";
+import { renameTagIn } from "./dashboard.ts";
+import type { DashboardDraft, SavedDashboard } from "./dashboardSchema.ts";
 import { sha256 } from "./secrets.ts";
 
 /** The slice of a Postgres client we use, so tests can pass an in-memory one. */
@@ -326,6 +328,30 @@ export async function renameTag(db: Db, from: string, to: string) {
     );
     for (const table of ["transactions", "category_rules"])
         await db.query(`update ${table} set category = $2 where category = $1`, [from, to]);
+    await setDashboards(db, renameTagIn(await getDashboards(db), from, to));
+}
+
+// ── Dashboards ───────────────────────────────────────────────────────────────
+
+// ponytail: one settings row holds them all; move to a table if there are ever hundreds.
+export async function getDashboards(db: Db): Promise<SavedDashboard[]> {
+    return JSON.parse((await getSetting(db, "dashboards")) ?? "[]");
+}
+
+export async function setDashboards(db: Db, list: SavedDashboard[]) {
+    await setSetting(db, "dashboards", JSON.stringify(list));
+}
+
+/** Adds a dashboard, or replaces the one with its id and keeps the old version for undo. */
+export function withDashboard(
+    list: SavedDashboard[],
+    draft: DashboardDraft,
+    newId: string,
+): { list: SavedDashboard[]; id: string } {
+    const old = list.find((d) => d.id === draft.id);
+    if (!old) return { list: [...list, { ...draft, id: newId }], id: newId };
+    const next = { ...draft, id: old.id, before: { name: old.name, blocks: old.blocks } };
+    return { list: list.map((d) => (d === old ? next : d)), id: old.id };
 }
 
 /** Removes a tag and its rules; its transactions go back to automatic tagging. */

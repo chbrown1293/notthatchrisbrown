@@ -8,16 +8,20 @@ import {
     type CsvMapping,
     type Kind,
 } from "@/lib/finance/core";
+import { dashboardInput, type DashboardDraft } from "@/lib/finance/dashboardSchema";
 import {
     deleteTag,
+    getDashboards,
     getTags,
     importCsv,
     pool,
     recategorize,
     renameTag,
+    setDashboards,
     setSetting,
     tagTransaction,
     transaction,
+    withDashboard,
 } from "@/lib/finance/db";
 import { connect, sync } from "@/lib/finance/simplefin";
 import { randomUUID } from "node:crypto";
@@ -167,6 +171,58 @@ export async function saveAbout(about: string): Promise<Result> {
         await setSetting(pool(), "about", about.trim());
         revalidatePath("/finance");
         return { ok: true, message: "Saved. The chat will use it from your next question." };
+    } catch (e) {
+        return say(e);
+    }
+}
+
+export async function saveDashboard(
+    draft: DashboardDraft,
+): Promise<Result & { id?: string }> {
+    await requireOwner();
+    try {
+        const checked = dashboardInput.safeParse(draft);
+        if (!checked.success || JSON.stringify(checked.data).length > 200_000)
+            throw new Error("That dashboard can't be saved. Ask the chat to make it again.");
+        const id = await transaction(async (db) => {
+            const before = await getDashboards(db);
+            if (before.length >= 50 && !before.some((d) => d.id === checked.data.id))
+                throw new Error("You have 50 dashboards. Delete one first.");
+            const saved = withDashboard(before, checked.data, randomUUID());
+            await setDashboards(db, saved.list);
+            return saved.id;
+        });
+        revalidatePath("/finance");
+        return { ok: true, message: "Dashboard saved.", id };
+    } catch (e) {
+        return say(e);
+    }
+}
+
+export async function changeDashboard(
+    id: string,
+    change: "undo" | "delete" | "earlier" | "later" | { name: string },
+): Promise<Result> {
+    await requireOwner();
+    try {
+        await transaction(async (db) => {
+            const list = await getDashboards(db);
+            const at = list.findIndex((d) => d.id === id);
+            if (at < 0) throw new Error("That dashboard no longer exists");
+            const d = list[at];
+            if (change === "delete") list.splice(at, 1);
+            else if (change === "undo") {
+                if (!d.before) throw new Error("There's nothing to undo");
+                // Swapping means a second undo brings the change back.
+                list[at] = { ...d, ...d.before, before: { name: d.name, blocks: d.blocks } };
+            } else if (change === "earlier" || change === "later") {
+                const to = at + (change === "earlier" ? -1 : 1);
+                if (list[to]) [list[at], list[to]] = [list[to], list[at]];
+            } else list[at] = { ...d, name: text(change.name, 60) };
+            await setDashboards(db, list);
+        });
+        revalidatePath("/finance");
+        return { ok: true, message: change === "delete" ? "Dashboard deleted." : "Saved." };
     } catch (e) {
         return say(e);
     }

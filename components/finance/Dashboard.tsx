@@ -20,14 +20,16 @@ import type { SyncStatus } from "@/lib/finance/simplefin";
 import { LogOut, RefreshCw, X } from "lucide-react";
 import { signOut } from "next-auth/react";
 import { useMemo, useState, useSyncExternalStore, useTransition } from "react";
+import type { DashboardDraft, SavedDashboard } from "@/lib/finance/dashboardSchema";
 import { Chat } from "./Chat";
 import { MonthlyChart, RankedBars } from "./Charts";
+import { Dashboards } from "./Dashboards";
 import { MoneyFlow } from "./MoneyFlow";
 import { Settings } from "./Settings";
 import { Transactions } from "./Transactions";
 import { card, field, quiet } from "./ui";
 
-const TABS = ["Overview", "Chat", "Settings"] as const;
+const TABS = ["Overview", "Dashboards", "Chat", "Settings"] as const;
 
 function presets(today: string) {
     const month = today.slice(0, 7);
@@ -64,6 +66,7 @@ export function Dashboard({
     rules,
     tags,
     about,
+    dashboards,
     connected,
     syncStatus,
     today,
@@ -74,6 +77,7 @@ export function Dashboard({
     rules: Rule[];
     tags: string[];
     about: string;
+    dashboards: SavedDashboard[];
     connected: boolean;
     syncStatus: SyncStatus | null;
     today: string;
@@ -85,9 +89,20 @@ export function Dashboard({
     );
     const [filter, setFilter] = useState<Filter>(ranges["This month"]);
     const visible = accounts.filter((a) => !a.hidden);
-    const currencies = [...new Set(visible.map((a) => a.currency))].sort();
+    const currencies = useMemo(
+        () =>
+            [...new Set(accounts.filter((a) => !a.hidden).map((a) => a.currency))].sort(),
+        [accounts],
+    );
     const [picked, setCurrency] = useState("CAD");
     const currency = currencies.includes(picked) ? picked : (currencies[0] ?? "CAD");
+    // The dashboard being made in chat, and the saved one on screen.
+    const [preview, setPreview] = useState<DashboardDraft | null>(null);
+    const [openId, setOpenId] = useState<string | null>(null);
+    const context = useMemo(
+        () => ({ accounts, transactions, tags, currency, today }),
+        [accounts, transactions, tags, currency, today],
+    );
     const [syncing, startSync] = useTransition();
     const [note, setNote] = useState("");
 
@@ -207,7 +222,7 @@ export function Dashboard({
                 </div>
             )}
 
-            <nav className="flex gap-2">
+            <nav className="flex flex-wrap gap-2">
                 {TABS.map((t) => (
                     <button
                         key={t}
@@ -231,8 +246,32 @@ export function Dashboard({
             )}
             {/* Kept mounted so switching tabs doesn't lose the conversation. */}
             <div hidden={tab !== "Chat"}>
-                <Chat ai={ai} currency={currency} />
+                <Chat
+                    ai={ai}
+                    context={context}
+                    preview={preview}
+                    onPreview={setPreview}
+                    onSaved={(id) => {
+                        setPreview(null);
+                        setOpenId(id);
+                        setTab("Dashboards");
+                    }}
+                />
             </div>
+
+            {tab === "Dashboards" && (
+                <Dashboards
+                    saved={dashboards}
+                    context={context}
+                    openId={openId}
+                    onOpen={setOpenId}
+                    onEdit={(d) => {
+                        // Only the parts the chat needs: not the undo copy.
+                        setPreview(d && { id: d.id, name: d.name, blocks: d.blocks });
+                        setTab("Chat");
+                    }}
+                />
+            )}
 
             {tab === "Overview" && (
                 <>

@@ -130,10 +130,12 @@ function layout(links: FlowLink[], width: number) {
 }
 
 export function MoneyFlow({
+    title = "Money flow",
     rows,
     accounts,
     currency,
 }: {
+    title?: string;
     rows: Transaction[];
     accounts: Account[];
     currency: string;
@@ -159,7 +161,7 @@ export function MoneyFlow({
     return (
         <section className={card}>
             <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="font-bold">Money flow</h2>
+                <h2 className="font-bold">{title}</h2>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-300">
                     {[
                         ["Income or kept", INCOME_COLOR],

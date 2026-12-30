@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test --disable-warning=ExperimentalWarning lib/finance/finance.test.ts",
+    "test": "node --test --disable-warning=ExperimentalWarning lib/finance/*.test.ts",
     "finance:schema": "node --env-file=.env.local scripts/finance-schema.mjs",
     "finance:password": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/finance-password.mts"
   },
@@ -23,7 +23,11 @@
     "openai": "^7.82.1",
     "pg": "^8.23.1",
     "react": "19.2.3",
-    "react-dom": "19.2.3"
+    "react-dom": "19.2.3",
+    "vega": "^6.4.6",
+    "vega-interpreter": "^2.3.6",
+    "vega-lite": "^6.5.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.4",

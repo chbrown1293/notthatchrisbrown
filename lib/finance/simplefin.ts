@@ -21,7 +21,8 @@ const DAYS_PER_REQUEST = 44;
 const WINDOW_DAYS = 2 * DAYS_PER_REQUEST;
 
 export type SyncStatus = {
-    at: string;
+    /** Last successful sync; a failed one keeps the earlier time. */
+    at: string | null;
     ok: boolean;
     added: number;
     problems: string[];
@@ -199,7 +200,13 @@ export async function sync(db: Db): Promise<SyncStatus | "not-connected" | "too-
         const message = e instanceof Error ? e.message : "Sync failed";
         result = { added: 0, problems: [message.replace(/https?:\/\/\S+/g, "[url]")] };
     }
-    const status: SyncStatus = { at: new Date().toISOString(), ok, ...result };
+    const before = await getSetting(db, "sync_status");
+    const at = ok
+        ? new Date().toISOString()
+        : before
+          ? (JSON.parse(before) as SyncStatus).at
+          : null;
+    const status: SyncStatus = { at, ok, ...result };
     await setSetting(db, "sync_status", JSON.stringify(status));
     return status;
 }

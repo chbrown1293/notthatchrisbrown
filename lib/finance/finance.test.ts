@@ -36,7 +36,7 @@ import {
     passwordMatches,
     secretMatches,
 } from "./secrets.ts";
-import { applyAccountSet, checkUrl, claimSync } from "./simplefin.ts";
+import { applyAccountSet, checkUrl, claimSync, sync } from "./simplefin.ts";
 
 process.env.FINANCE_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
 
@@ -292,6 +292,21 @@ test("sync cooldown", async () => {
     await db.query("update settings set updated_at = now() - interval '121 minutes'");
     assert.equal(await claimSync(db), true);
     await setSetting(db, "x", "y");
+});
+
+test("a failed sync keeps the last successful refresh time", async () => {
+    const at = "2026-01-02T03:04:05.000Z";
+    await setSetting(db, "simplefin_access", encrypt("https://u:p@evil.example/x"));
+    await setSetting(
+        db,
+        "sync_status",
+        JSON.stringify({ at, ok: true, added: 1, problems: [] }),
+    );
+    const failed = await sync(db);
+    assert.ok(typeof failed === "object");
+    assert.equal(failed.ok, false);
+    assert.equal(failed.at, at);
+    assert.equal(failed.problems.length, 1);
 });
 
 test("only SimpleFIN addresses are contacted", () => {

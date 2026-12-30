@@ -118,7 +118,16 @@ export function Dashboard({
     return (
         <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
             <header className="flex flex-wrap items-center justify-between gap-3">
-                <h1 className="text-2xl font-black">Finance</h1>
+                <div>
+                    <h1 className="text-2xl font-black">Finance</h1>
+                    {connected && (
+                        <p className="text-xs text-slate-400">
+                            {syncStatus?.at
+                                ? `Last refreshed ${new Date(syncStatus.at).toLocaleString("en-CA", { timeZone: "America/Vancouver", dateStyle: "medium", timeStyle: "short" })}`
+                                : "Not refreshed yet"}
+                        </p>
+                    )}
+                </div>
                 <div className="flex gap-2">
                     {connected && (
                         <button
@@ -315,8 +324,6 @@ export function Dashboard({
                         refunds.
                         {whole &&
                             " What's left went to paying down cards and credit lines, or stayed in your bank accounts."}
-                        {syncStatus &&
-                            ` Last sync: ${new Date(syncStatus.at).toLocaleString("en-CA", { timeZone: "America/Toronto", dateStyle: "medium", timeStyle: "short" })}`}
                     </p>
 
                     <MonthlyChart

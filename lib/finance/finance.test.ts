@@ -1,0 +1,539 @@
+// Run with: npm test
+import { PGlite } from "@electric-sql/pglite";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { beforeEach, test } from "node:test";
+import {
+    categorize,
+    filterTransactions,
+    groupTotals,
+    guessMapping,
+    INCOME,
+    mapCsv,
+    merchantOf,
+    moneyFlow,
+    parseCents,
+    parseCsv,
+    parseDate,
+    patternFor,
+    splitNet,
+    totals,
+    TRANSFER,
+    UNCATEGORIZED,
+} from "./core.ts";
+import { aiConfig, runTool, systemPrompt } from "./chat.ts";
+import {
+    countLoginAttempt,
+    deleteTag,
+    getAccounts,
+    getTags,
+    getTransactions,
+    importCsv,
+    recategorize,
+    renameTag,
+    setSetting,
+    tagTransaction,
+} from "./db.ts";
+import {
+    decrypt,
+    encrypt,
+    hashPassword,
+    isOwner,
+    passwordMatches,
+    secretMatches,
+} from "./secrets.ts";
+import { applyAccountSet, checkUrl, claimSync, sync } from "./simplefin.ts";
+
+process.env.FINANCE_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
+
+const db = new PGlite();
+await db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+beforeEach(async () => {
+    await db.exec(
+        "truncate accounts, transactions, category_rules, settings restart identity cascade",
+    );
+});
+
+const epoch = (iso: string) => Date.parse(iso + "T12:00:00Z") / 1000;
+const tx = (id: string, date: string, amount: string, description: string) => ({
+    id,
+    posted: epoch(date),
+    amount,
+    description,
+});
+const bankSet = (transactions: ReturnType<typeof tx>[], name = "Chequing") => ({
+    errlist: [],
+    connections: [{ conn_id: "c1", name: "Royal Bank of Canada" }],
+    accounts: [
+        { id: "A1", name, conn_id: "c1", currency: "CAD", balance: "100.10", transactions },
+    ],
+});
+
+test("money parsing", () => {
+    const cases: [string, number | null][] = [
+        ["$1,234.56", 123456],
+        ["(12.00)", -1200],
+        ["12.00-", -1200],
+        ["−5", -500],
+        ["-.5", -50],
+        ["0", 0],
+        ["1.15", 115],
+        ["8.29", 829],
+        ["", null],
+        ["-", null],
+        ["12abc", null],
+    ];
+    for (const [raw, want] of cases) assert.equal(parseCents(raw), want, raw);
+});
+
+test("date parsing", () => {
+    assert.equal(parseDate("12/31/2026", false), "2026-12-31");
+    assert.equal(parseDate("31/12/2026", true), "2026-12-31");
+    assert.equal(parseDate("31/12/2026", false), null);
+    assert.equal(parseDate("2026-02-30", false), null);
+    assert.equal(parseDate("15 Dec. 2026", false), "2026-12-15");
+    assert.equal(parseDate("Dec 5, 2026", false), "2026-12-05");
+});
+
+test("CSV: quotes, headers, split columns and bad rows", () => {
+    const rows = parseCsv(
+        '\uFEFFDate,Description,Debit,Credit\r\n2026-01-02,"SMITH, ""BOB""",10.00,\r\n2026-01-03,PAYROLL,,2000.00\r\nnope,X,1,\r\n2026-01-04,EMPTY,,\r\n\r\n',
+    );
+    const { rows: good, errors } = mapCsv(rows, guessMapping(rows));
+    assert.deepEqual(good, [
+        { date: "2026-01-02", description: 'SMITH, "BOB"', amountCents: -1000 },
+        { date: "2026-01-03", description: "PAYROLL", amountCents: 200000 },
+    ]);
+    assert.deepEqual(
+        errors.map((e) => [e.line, e.reason]),
+        [
+            [4, "Unreadable date"],
+            [5, "Unreadable amount"],
+        ],
+    );
+});
+
+test("CSV without a header: date, description, out, in, balance", () => {
+    const rows = parseCsv("12/20/2026,LOBLAWS,50.25,,900.00\n12/21/2026,PAY,,10.00,910.00");
+    const { rows: good, errors } = mapCsv(rows, guessMapping(rows));
+    assert.deepEqual(errors, []);
+    assert.deepEqual(good.map((r) => r.amountCents), [-5025, 1000]);
+});
+
+test("categories", () => {
+    const c = (d: string, cents = -100, kind: "bank" | "credit" = "bank") =>
+        categorize(d, cents, kind, []);
+    assert.equal(c("PAYMENT - THANK YOU / PAIEMENT - MERCI", 5000, "credit"), TRANSFER);
+    assert.equal(c("ONLINE BANKING PAYMENT AMEX"), TRANSFER);
+    assert.equal(c("AMEX BILL PYMT"), TRANSFER);
+    assert.equal(c("ONLINE BANKING TRANSFER - 1234"), TRANSFER);
+    assert.equal(c("INTERAC E-TRANSFER TO SAM"), "E-transfers");
+    assert.equal(c("ONLINE BANKING PAYMENT HYDRO OTTAWA"), "Utilities & phone");
+    assert.equal(c("UBER EATS TORONTO"), "Eating out");
+    assert.equal(c("UBER TRIP"), "Transport");
+    assert.equal(c("ACME CO", 5000, "bank"), INCOME);
+    assert.equal(c("ACME CO", 5000, "credit"), UNCATEGORIZED);
+    const rules = [
+        { pattern: "uber", category: "Travel" },
+        { pattern: "uber eats", category: "Groceries" },
+    ];
+    assert.equal(categorize("UBER EATS", -1, "bank", rules), "Groceries");
+});
+
+test("merchant names", () => {
+    assert.equal(merchantOf("TIM HORTONS #1234 OTTAWA ON"), "TIM HORTONS");
+    assert.equal(merchantOf("SQ *BLUE BOTTLE 88"), "BLUE BOTTLE");
+    assert.equal(merchantOf("7-ELEVEN 123"), "7-ELEVEN");
+});
+
+test("paying a card isn't counted as spending; refunds reduce it", () => {
+    const t = (amountCents: number, category: string, accountId = "a") => ({
+        id: 1, accountId, date: "2026-01-01", amountCents, description: "X", category,
+    });
+    const all = [
+        t(300000, INCOME),
+        t(-10000, "Groceries", "card"),
+        t(2000, "Groceries", "card"),
+        t(-8000, TRANSFER),
+        t(8000, TRANSFER, "card"),
+    ];
+    assert.deepEqual(totals(all), { income: 300000, spending: 8000, net: 292000 });
+    assert.deepEqual(
+        groupTotals(all, (x) => x.category).map((g) => g.name),
+        [INCOME, "Groceries"],
+    );
+    assert.equal(filterTransactions(all, { accountId: "card" }).length, 3);
+});
+
+test("syncing twice adds nothing and keeps your category", async () => {
+    const set = bankSet([
+        tx("t1", "2026-06-01", "-5.00", "COFFEE"),
+        tx("t2", "2026-06-01", "-5.00", "COFFEE"),
+    ]);
+    assert.equal((await applyAccountSet(db, set)).added, 2);
+    await db.query(
+        "update transactions set category = 'Travel', category_locked = true where external_id = 't1'",
+    );
+    set.accounts[0].transactions[1].amount = "-6.00";
+    assert.equal((await applyAccountSet(db, set)).added, 0);
+    const rows = await getTransactions(db);
+    assert.deepEqual(
+        rows.map((r) => [r.amountCents, r.category]),
+        [
+            [-600, "Eating out"],
+            [-500, "Travel"],
+        ],
+    );
+    const [account] = await getAccounts(db);
+    assert.equal(account.balanceCents, 10010);
+    assert.equal(account.institution, "Royal Bank of Canada");
+});
+
+test("sync skips pending and unreadable rows, and reports bank problems", async () => {
+    const set = {
+        ...bankSet([
+            { ...tx("p", "2026-06-01", "-1.00", "PENDING"), pending: true } as never,
+            tx("bad", "2026-06-01", "oops", "BAD"),
+            tx("ok", "2026-06-01", "-1.00", "OK"),
+        ]),
+        errlist: [{ msg: "Amex needs you to sign in" }],
+    };
+    const { added, problems } = await applyAccountSet(db, set);
+    assert.equal(added, 1);
+    assert.equal(problems.length, 2);
+    assert.match(problems[0], /sign in/);
+});
+
+const mapping = guessMapping([["Date", "Description", "Amount"], ["2026-01-01", "x", "1"]]);
+
+test("overlapping CSV imports don't duplicate, but repeat purchases survive", async () => {
+    await db.query(
+        "insert into accounts (id, name, kind, currency, source) values ('C', 'Amex', 'credit', 'CAD', 'csv')",
+    );
+    const coffee = { date: "2026-01-02", description: "COFFEE", amountCents: -500 };
+    const lunch = { date: "2026-01-03", description: "LUNCH", amountCents: -1500 };
+    assert.equal((await importCsv(db, "C", mapping, [coffee, coffee])).added, 2);
+    const again = await importCsv(db, "C", mapping, [coffee, coffee, lunch]);
+    assert.deepEqual(again, { added: 1, alreadyThere: 2, coveredBySync: 0 });
+    assert.equal((await getTransactions(db)).length, 3);
+    assert.deepEqual((await getAccounts(db))[0].csvMapping, mapping);
+});
+
+test("CSV only fills in history from before the bank sync", async () => {
+    await applyAccountSet(db, bankSet([tx("t1", "2026-06-10", "-5.00", "COFFEE")]));
+    const row = (date: string) => ({ date, description: "COFFEE", amountCents: -500 });
+    const result = await importCsv(db, "A1", mapping, [
+        row("2026-06-09"),
+        row("2026-06-10"),
+        row("2026-06-11"),
+    ]);
+    assert.deepEqual(result, { added: 1, alreadyThere: 0, coveredBySync: 2 });
+});
+
+test("a new rule updates old rows except hand-set ones", async () => {
+    await applyAccountSet(
+        db,
+        bankSet([
+            tx("t1", "2026-06-01", "-5.00", "ZORP 1"),
+            tx("t2", "2026-06-02", "-5.00", "ZORP 2"),
+        ]),
+    );
+    await db.query(
+        "update transactions set category = 'Cash', category_locked = true where external_id = 't1'",
+    );
+    await db.query("insert into category_rules values ('ZORP', 'Travel')");
+    await recategorize(db);
+    assert.deepEqual(
+        (await getTransactions(db)).map((r) => r.category),
+        ["Travel", "Cash"],
+    );
+});
+
+test("tags: future transactions, overlaps, renaming and deleting", async () => {
+    const add = async (...rows: ReturnType<typeof tx>[]) => {
+        await applyAccountSet(db, bankSet(rows));
+        await recategorize(db);
+    };
+    const tagOf = async (description: string) =>
+        (await getTransactions(db)).find((t) => t.description === description)!;
+    await add(
+        tx("1", "2026-06-01", "-5.00", "ZORP HOSTING 1"),
+        tx("2", "2026-06-02", "-5.00", "ZORP CAFE"),
+        tx("3", "2026-06-03", "-5.00", "SAFEWAY 9"),
+        tx("4", "2026-06-04", "-5.00", "ZORP BY HAND"),
+    );
+    await tagTransaction(db, (await tagOf("ZORP BY HAND")).id, "Gifts", null);
+    await tagTransaction(db, (await tagOf("ZORP HOSTING 1")).id, "Web dev", "ZORP");
+    await add(tx("5", "2026-07-01", "-5.00", "ZORP HOSTING 2"));
+    assert.equal((await tagOf("ZORP HOSTING 2")).category, "Web dev");
+    assert.equal((await tagOf("ZORP BY HAND")).category, "Gifts");
+
+    // The longer rule wins, even against a later shorter one.
+    await tagTransaction(db, (await tagOf("ZORP CAFE")).id, "Eating out", "ZORP CAFE");
+    await add(tx("6", "2026-07-02", "-5.00", "ZORP CAFE 2"));
+    assert.equal((await tagOf("ZORP CAFE 2")).category, "Eating out");
+    assert.equal((await tagOf("ZORP HOSTING 1")).category, "Web dev");
+
+    // Renames carry over to rules and to automatic tagging.
+    await renameTag(db, "Web dev", "Hosting");
+    await renameTag(db, "Groceries", "Food");
+    await add(
+        tx("7", "2026-07-03", "-5.00", "ZORP HOSTING 3"),
+        tx("8", "2026-07-04", "-5.00", "SAFEWAY 10"),
+    );
+    assert.equal((await tagOf("ZORP HOSTING 3")).category, "Hosting");
+    assert.equal((await tagOf("SAFEWAY 9")).category, "Food");
+    assert.equal((await tagOf("SAFEWAY 10")).category, "Food");
+    let tags = await getTags(db);
+    assert.ok(tags.includes("Food") && !tags.includes("Groceries"));
+
+    await deleteTag(db, "Hosting");
+    await deleteTag(db, "Food");
+    await deleteTag(db, "Gifts");
+    for (const d of ["ZORP HOSTING 1", "SAFEWAY 9", "ZORP BY HAND"])
+        assert.equal((await tagOf(d)).category, UNCATEGORIZED);
+    tags = await getTags(db);
+    assert.ok(!tags.some((t) => ["Hosting", "Food", "Groceries", "Gifts"].includes(t)));
+    assert.ok(tags.includes(INCOME));
+});
+
+test("suggested rule text always matches its own transaction", () => {
+    for (const d of ["AMZN*MKTP CA 123", "SQ *TIM HORTONS #12", "Zorp   Web  Hosting", "A1"])
+        assert.ok(d.toUpperCase().includes(patternFor(d)), d);
+});
+
+test("money moved between your own accounts isn't income or spending", async () => {
+    await db.query(`insert into accounts (id, name, kind, currency, source) values
+        ('TD', 'Chequing', 'bank', 'CAD', 'csv'), ('RBC', 'Day to Day', 'bank', 'CAD', 'csv'),
+        ('LOC', 'Credit Line', 'credit', 'CAD', 'csv')`);
+    const row = (date: string, description: string, amountCents: number) => ({
+        date,
+        description,
+        amountCents,
+    });
+    await importCsv(db, "TD", mapping, [
+        row("2026-11-12", "Employer PAY", 356018),
+        row("2026-11-12", "SEND E-TFR ***67E", -300000),
+        row("2026-11-13", "SEND E-TFR ***K5j", -7500), // to someone else
+        row("2026-11-12", "LN PYMT *1", -38233),
+    ]);
+    await importCsv(db, "RBC", mapping, [
+        row("2026-11-13", "e-Transfer - Autodeposit ME", 300000),
+        row("2026-11-14", "Online Banking loan payment - 1", -8000),
+        row("2026-11-30", "e-Transfer sent friend", -7500),
+    ]);
+    await importCsv(db, "LOC", mapping, [
+        row("2026-11-14", "WWW PMT 1", 8000),
+        row("2026-11-20", "PAYMENT", 9000), // other side not seen
+    ]);
+    assert.deepEqual(totals(await getTransactions(db)), {
+        income: 356018,
+        spending: 7500 + 38233 + 7500,
+        net: 356018 - 53233,
+    });
+    // Left over = cash kept + debt paid down.
+    const { cash, debtPaid } = splitNet(await getTransactions(db), await getAccounts(db));
+    assert.equal(cash, 356018 - 300000 - 7500 - 38233 + 300000 - 8000 - 7500);
+    assert.equal(debtPaid, 8000);
+    // Interest on your own credit line is a cost, not a transfer.
+    await importCsv(db, "TD", mapping, [row("2026-12-02", "RBC LOAN PYMT LOAN", -1390)]);
+    await importCsv(db, "LOC", mapping, [row("2026-12-01", "INTEREST PAYMENT", 1390)]);
+    assert.equal(totals(await getTransactions(db)).spending, 53233 + 1390);
+    // Your own rule beats matching.
+    await db.query("insert into category_rules values ('AUTODEPOSIT ME', 'Income')");
+    await recategorize(db);
+    assert.equal(totals(await getTransactions(db)).income, 656018);
+});
+
+test("money flow follows pay through both banks and every account balances", () => {
+    const accounts = ["td:bank", "rbc:bank", "visa:credit", "amex:credit", "loc:credit"].map((s) => {
+        const [id, kind] = s.split(":");
+        return {
+            id, name: id, institution: "", kind: kind as "bank" | "credit", currency: "CAD",
+            balanceCents: null, balanceDate: null, source: "csv" as const, hidden: false, csvMapping: null,
+        };
+    });
+    const day = "2026-06-0";
+    const rows = (
+        [
+            ["td", 1, 500000, INCOME],
+            ["td", 1, -38000, "Loan payments"],
+            ["td", 2, -300000, TRANSFER], ["rbc", 2, 300000, TRANSFER],
+            ["rbc", 3, -5000, TRANSFER], ["td", 3, 5000, TRANSFER],
+            ["rbc", 3, -120000, TRANSFER], ["visa", 4, 120000, TRANSFER],
+            ["rbc", 3, -25000, TRANSFER], ["amex", 5, 25000, TRANSFER],
+            ["loc", 6, -150000, TRANSFER], ["rbc", 6, 150000, TRANSFER],
+            ["rbc", 6, -310000, "E-transfers"],
+            ["rbc", 7, -777, TRANSFER],
+            ["visa", 7, -9900, "Groceries"],
+        ] as const
+    ).map(([accountId, d, amountCents, category], id) => ({
+        id, accountId, date: day + d, amountCents, category, description: "X",
+    }));
+    const links = moneyFlow(rows, accounts);
+    const cents = (from: string, to: string) =>
+        links.find((l) => l.from.id === from && l.to.id === to)?.cents;
+    assert.equal(cents("in:Income", "bank:td"), 500000);
+    assert.equal(cents("bank:td", "spending:Loan payments"), 38000);
+    assert.equal(cents("bank:td", "bank:rbc"), 295000); // net of the 50.00 sent back
+    assert.equal(cents("bank:rbc", "bank:td"), undefined);
+    assert.equal(cents("bank:rbc", "debt:visa"), 120000);
+    assert.equal(cents("bank:rbc", "debt:amex"), 25000);
+    assert.equal(cents("borrowed:loc", "bank:rbc"), 150000);
+    assert.equal(cents("bank:rbc", "unknown:Unmatched transfers out"), 777);
+    const sum = (f: (l: (typeof links)[number]) => boolean) =>
+        links.filter(f).reduce((s, l) => s + l.cents, 0);
+    for (const id of ["bank:td", "bank:rbc"])
+        assert.equal(sum((l) => l.to.id === id), sum((l) => l.from.id === id));
+    assert.equal(
+        sum((l) => l.to.kind === "kept") - sum((l) => l.from.name === "From your balance"),
+        splitNet(rows, accounts).cash,
+    );
+});
+
+test("sync cooldown", async () => {
+    assert.equal(await claimSync(db), true);
+    assert.equal(await claimSync(db), false);
+    await db.query("update settings set updated_at = now() - interval '121 minutes'");
+    assert.equal(await claimSync(db), true);
+    await setSetting(db, "x", "y");
+});
+
+test("a failed sync keeps the last successful refresh time", async () => {
+    const at = "2026-01-02T03:04:05.000Z";
+    await setSetting(db, "simplefin_access", encrypt("https://u:p@evil.example/x"));
+    await setSetting(
+        db,
+        "sync_status",
+        JSON.stringify({ at, ok: true, added: 1, problems: [] }),
+    );
+    const failed = await sync(db);
+    assert.ok(typeof failed === "object");
+    assert.equal(failed.ok, false);
+    assert.equal(failed.at, at);
+    assert.equal(failed.problems.length, 1);
+});
+
+test("only SimpleFIN addresses are contacted", () => {
+    checkUrl("https://u:p@beta-bridge.simplefin.org/simplefin");
+    for (const bad of [
+        "http://beta-bridge.simplefin.org/x",
+        "https://simplefin.org.evil.com/",
+        "https://evilsimplefin.org/",
+        "https://simplefin.org@evil.com/",
+        "https://bridge.simplefin.org:8443/",
+        "https://169.254.169.254/",
+        "garbage",
+    ])
+        assert.throws(() => checkUrl(bad), bad);
+});
+
+test("encryption round trip, and tampering is detected", () => {
+    const sealed = encrypt("https://u:p@x");
+    assert.notEqual(sealed, encrypt("https://u:p@x"));
+    assert.equal(decrypt(sealed), "https://u:p@x");
+    const b = Buffer.from(sealed, "base64");
+    b[b.length - 1] ^= 1;
+    assert.throws(() => decrypt(b.toString("base64")));
+});
+
+test("owner and cron checks fail closed", () => {
+    delete process.env.FINANCE_OWNER_EMAIL;
+    assert.equal(isOwner(""), false);
+    assert.equal(isOwner(undefined), false);
+    process.env.FINANCE_OWNER_EMAIL = "Me@Example.com";
+    assert.equal(isOwner("me@example.com"), true);
+    assert.equal(isOwner("you@example.com"), false);
+    assert.equal(isOwner(null), false);
+    assert.equal(secretMatches(null, undefined), false);
+    assert.equal(secretMatches("", ""), false);
+    assert.equal(secretMatches("a", "b"), false);
+    assert.equal(secretMatches("a", "a"), true);
+});
+
+test("password check", async () => {
+    const hash = await hashPassword("correct horse battery");
+    assert.notEqual(hash, await hashPassword("correct horse battery"));
+    assert.equal(await passwordMatches("correct horse battery", hash), true);
+    assert.equal(await passwordMatches("wrong", hash), false);
+    for (const bad of [undefined, "", ".", "abc", "abc.def"])
+        assert.equal(await passwordMatches("", bad), false);
+    assert.equal(await passwordMatches(undefined, hash), false);
+});
+
+test("login attempts are counted per address and expire", async () => {
+    assert.equal(await countLoginAttempt(db, "1.1.1.1"), 1);
+    assert.equal(await countLoginAttempt(db, "1.1.1.1"), 2);
+    assert.equal(await countLoginAttempt(db, "2.2.2.2"), 1);
+    await db.query("update settings set updated_at = now() - interval '16 minutes'");
+    assert.equal(await countLoginAttempt(db, "1.1.1.1"), 1);
+});
+
+test("AI provider is chosen by env vars", () => {
+    const set = (env: Record<string, string>) => {
+        for (const k of ["AI_PROVIDER", "AI_MODEL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "VERCEL"])
+            delete process.env[k];
+        Object.assign(process.env, env);
+        return aiConfig();
+    };
+    assert.match(set({}) as string, /AI_PROVIDER/);
+    assert.match(set({ AI_PROVIDER: "claude" }) as string, /ANTHROPIC_API_KEY/);
+    assert.match(set({ AI_PROVIDER: "ollama", VERCEL: "1" }) as string, /own computer/);
+    assert.deepEqual(set({ AI_PROVIDER: "claude", ANTHROPIC_API_KEY: "x" }), {
+        provider: "claude",
+        model: "claude-opus-5-6",
+    });
+    assert.deepEqual(set({ AI_PROVIDER: "openai", OPENAI_API_KEY: "x", AI_MODEL: "m" }), {
+        provider: "openai",
+        model: "m",
+    });
+});
+
+test("chat lookups give exact totals, leave out hidden accounts and reject bad input", () => {
+    const account = (id: string, hidden: boolean) => ({
+        id, name: id, institution: "", kind: "bank" as const, currency: "CAD",
+        balanceCents: null, balanceDate: null, source: "csv" as const, hidden, csvMapping: null,
+    });
+    const t = (accountId: string, amountCents: number) => ({
+        id: 1, accountId, date: "2026-01-01", amountCents, description: "X", category: "Travel",
+    });
+    const run = (args: Record<string, unknown>) =>
+        runTool("summarize", args, [account("a", false), account("h", true)], [t("a", -1010), t("a", -20), t("h", -5000)], "CAD", ["Travel"]) as {
+            totals: { spending: string };
+            error?: string;
+        };
+    assert.equal(run({ group_by: "none" }).totals.spending, "10.30");
+    assert.match(run({ from: "January" }).error!, /YYYY-MM-DD/);
+    assert.match(run({ category: "Nope" }).error!, /category/);
+    assert.match(run({ account: "zzz" }).error!, /No CAD account/);
+});
+
+test("chat can follow money between accounts, without hidden ones, and gets your notes", () => {
+    const account = (id: string, kind: "bank" | "credit", hidden = false) => ({
+        id, name: id, institution: "", kind, currency: "CAD",
+        balanceCents: null, balanceDate: null, source: "csv" as const, hidden, csvMapping: null,
+    });
+    const t = (id: number, accountId: string, amountCents: number, category: string) => ({
+        id, accountId, date: "2026-01-02", amountCents, description: "X", category,
+    });
+    const run = (args: Record<string, unknown>) =>
+        runTool(
+            "money_flow",
+            args,
+            [account("rbc", "bank"), account("amex", "credit"), account("secret", "bank", true)],
+            [
+                t(1, "rbc", 10000, INCOME), t(2, "rbc", -2500, TRANSFER),
+                t(3, "amex", 2500, TRANSFER), t(4, "secret", 99900, INCOME),
+            ],
+            "CAD",
+            [],
+        ) as { flows: { from: string; to: string; amount: string }[]; error?: string };
+    const { flows } = run({ from: "2026-01-01", to: "2026-01-31" });
+    assert.ok(flows.some((f) => f.from === "rbc" && f.to === "amex" && f.amount === "25.00"));
+    assert.ok(flows.some((f) => f.from === INCOME && f.amount === "100.00"));
+    assert.doesNotMatch(JSON.stringify(flows), /secret|999/);
+    assert.match(run({ from: "soon" }).error!, /YYYY-MM-DD/);
+
+    assert.match(systemPrompt("2026-01-31", "CAD", [], [], "Paid every two weeks"), /Paid every two weeks/);
+    assert.doesNotMatch(systemPrompt("2026-01-31", "CAD", [], [], ""), /What this person says/);
+});

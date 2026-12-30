@@ -1,6 +1,7 @@
 "use client";
 import { asiRoles } from "@/components/ASIExpedition";
 import { Resume } from "@/components/Resume";
+import { GoogleAnalytics } from "@next/third-parties/google";
 import { Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -516,6 +517,8 @@ export default function ResumePage() {
             )}
 
             <Resume isExporting={isExporting} />
+            {/* Here rather than in the root layout so it never loads on /finance */}
+            <GoogleAnalytics gaId="G-R77K50F7PK" />
         </main>
     );
 }

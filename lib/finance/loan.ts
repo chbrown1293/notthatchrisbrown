@@ -1,4 +1,4 @@
-import { addDays } from "./core.ts";
+import { addDays, isIsoDate } from "./core.ts";
 
 const EVERY = {
     weekly: { days: 7, rate: 7 / 365 },
@@ -30,6 +30,8 @@ type Payoff = {
     interest_saved?: number;
     payments_saved?: number;
     left_over?: number;
+    extra_starts?: string;
+    balance_then?: number;
     assumes?: string;
 };
 
@@ -49,20 +51,45 @@ export function loanPayoff(args: Record<string, unknown>, today: string): Payoff
     if (payment < 1) throw new Error("payment is too small");
     const lump = amount("lump_sum", 1e7, true);
     const extra = amount("extra_per_payment", 1e6, true);
-    const show = (r: { payments: number; interest: number }) => ({
+    const when = args.extra_date ?? today;
+    if (typeof when !== "string" || !isIsoDate(when)) throw new Error("extra_date must be YYYY-MM-DD");
+    const now = payOff(balance, perPeriod, payment);
+    // Regular payments between today and that day; negative when it's in the past.
+    const between = Math.round((Date.parse(when) - Date.parse(today)) / 86_400_000 / every.days);
+    if (between >= now.payments) throw new Error("The loan is already paid off by extra_date");
+    if (between < -2000) throw new Error("extra_date is too long ago");
+    let start = balance;
+    let paid = 0; // interest from today until a future extra_date
+    for (let i = 0; i < between; i++) {
+        const charge = cents(start * perPeriod);
+        paid = cents(paid + charge);
+        start = cents(start + charge - payment);
+    }
+    for (let i = 0; i > between; i--) start = cents((start + payment) / (1 + perPeriod));
+
+    const show = (r: { payments: number; interest: number }, from: string) => ({
         payments_left: r.payments,
-        paid_off_around: addDays(today, Math.round(r.payments * every.days)).slice(0, 7),
+        paid_off_around: addDays(from, Math.round(r.payments * every.days)).slice(0, 7),
         interest_left: r.interest,
     });
-    const now = payOff(balance, perPeriod, payment);
-    if (!lump && !extra) return { as_is: show(now) };
-    const then = payOff(cents(balance - lump), perPeriod, payment + extra);
+    if (!lump && !extra) return { as_is: show(now, today) };
+    // Both sides start from the same day, so the difference is only the extra money.
+    const without = payOff(start, perPeriod, payment);
+    const then = payOff(cents(start - lump), perPeriod, payment + extra);
+    const dated = when !== today;
     return {
-        as_is: show(now),
-        with_extra: show(then),
-        interest_saved: cents(now.interest - then.interest),
-        payments_saved: now.payments - then.payments,
-        ...(lump > balance && { left_over: cents(lump - balance) }),
-        assumes: "The regular payment stays the same, the rate is fixed, and there's no prepayment fee",
+        as_is: show(now, today),
+        with_extra: show(
+            // Counted from today: skip payments already made, or add the ones still to come.
+            { payments: Math.max(0, then.payments + between), interest: cents(then.interest + paid) },
+            today,
+        ),
+        interest_saved: cents(without.interest - then.interest),
+        payments_saved: without.payments - then.payments,
+        ...(lump > start && { left_over: cents(lump - start) }),
+        ...(dated && { extra_starts: when, balance_then: start }),
+        assumes: `The regular payment stays the same, the rate is fixed, and there's no prepayment fee${
+            dated ? `. balance_then is worked out from today's balance, assuming every payment ${between < 0 ? "since then was made" : "until then is made"}` : ""
+        }${between < 0 ? ". with_extra's interest_left counts from extra_date" : ""}`,
     };
 }

@@ -116,6 +116,11 @@ export const TOOLS: Tool[] = [
             frequency: { type: "string", enum: FREQUENCIES },
             lump_sum: { type: "number", description: "One extra payment made now" },
             extra_per_payment: { type: "number", description: "Added to every regular payment" },
+            extra_date: {
+                type: "string",
+                description:
+                    "When the lump sum was or will be paid, or the extra starts, YYYY-MM-DD. Default today. Works for past dates: still give today's balance, and the balance back then is worked out for you",
+            },
         },
         ["balance", "annual_rate", "payment", "frequency"],
     ),

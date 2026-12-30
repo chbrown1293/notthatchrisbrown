@@ -618,6 +618,17 @@ test("loan payoff: matches the standard formula, and what paying extra saves", (
     assert.ok(Math.abs(extra.interest_saved! - ((n - m) * 400 - 5000)) < 3);
     const all = loanPayoff({ ...loan, lump_sum: 21000 }, "2026-01-15");
     assert.deepEqual([all.with_extra!.payments_left, all.left_over], [0, 1000]);
+    // Going back 2 payments from the balance after 2 payments finds the original loan again.
+    const later = { ...loan, balance: 19398.5 }; // 20000 → 19700.00 → 19398.50
+    const past = loanPayoff({ ...later, lump_sum: 5000, extra_date: "2025-11-15" }, "2026-01-15");
+    assert.ok(Math.abs(past.balance_then! - 20000) < 0.02, String(past.balance_then));
+    assert.ok(Math.abs(past.interest_saved! - extra.interest_saved!) < 0.1);
+    assert.equal(past.with_extra!.payments_left, extra.with_extra!.payments_left - 2);
+    // Waiting saves less, and the total still adds up.
+    const wait = loanPayoff({ ...loan, lump_sum: 5000, extra_date: "2026-07-15" }, "2026-01-15");
+    assert.ok(wait.interest_saved! < extra.interest_saved!);
+    assert.ok(Math.abs(wait.as_is.interest_left - wait.with_extra!.interest_left - wait.interest_saved!) < 0.02);
+    assert.throws(() => loanPayoff({ ...loan, lump_sum: 1, extra_date: "2040-01-01" }, "2026-01-15"), /already paid off/);
     assert.throws(() => loanPayoff({ ...loan, payment: 90 }, "2026-01-15"), /never be paid off/);
     assert.throws(() => loanPayoff({ ...loan, frequency: "daily" }, "2026-01-15"), /frequency/);
 });

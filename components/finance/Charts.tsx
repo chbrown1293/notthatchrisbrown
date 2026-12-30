@@ -26,10 +26,13 @@ function niceMax(v: number) {
 
 export function MonthlyChart({
     months,
+    selected,
     currency,
     onPick,
 }: {
     months: MonthTotals[];
+    /** Whether a month is inside the dates the page is showing. */
+    selected: (month: string) => boolean;
     currency: string;
     onPick: (month: string) => void;
 }) {
@@ -77,7 +80,7 @@ export function MonthlyChart({
                         {formatCents(shown.net, currency)} net
                     </>
                 ) : (
-                    "Select a month to filter the page."
+                    "Select a month to see it in the rest of the page."
                 )}
             </p>
             <div className="flex h-56 gap-2">
@@ -101,7 +104,8 @@ export function MonthlyChart({
                         {months.map((m) => (
                             <button
                                 key={m.name}
-                                className="relative flex min-w-0 flex-1 cursor-pointer flex-col rounded hover:bg-white/5"
+                                aria-pressed={selected(m.name)}
+                                className={`relative flex min-w-0 flex-1 cursor-pointer flex-col rounded hover:bg-white/5 ${selected(m.name) ? "bg-white/5" : "opacity-50"}`}
                                 aria-label={`${monthLabel(m.name, true)}: income ${formatCents(m.income, currency)}, spending ${formatCents(m.spending, currency)}`}
                                 onClick={() => onPick(m.name)}
                                 onPointerEnter={() => setActive(m.name)}

@@ -22,6 +22,7 @@ import { signOut } from "next-auth/react";
 import { useMemo, useState, useSyncExternalStore, useTransition } from "react";
 import { Chat } from "./Chat";
 import { MonthlyChart, RankedBars } from "./Charts";
+import { MoneyFlow } from "./MoneyFlow";
 import { Settings } from "./Settings";
 import { Transactions } from "./Transactions";
 import { card, field, quiet } from "./ui";
@@ -80,7 +81,7 @@ export function Dashboard({
     const [tab, setTab] = useState<(typeof TABS)[number]>(
         accounts.length ? "Overview" : "Settings",
     );
-    const [filter, setFilter] = useState<Filter>(ranges["Last 90 days"]);
+    const [filter, setFilter] = useState<Filter>(ranges["This month"]);
     const visible = accounts.filter((a) => !a.hidden);
     const currencies = [...new Set(visible.map((a) => a.currency))].sort();
     const [picked, setCurrency] = useState("CAD");
@@ -108,10 +109,13 @@ export function Dashboard({
             rows,
             sum: totals(rows),
             split: splitNet(rows, accounts),
-            months: groupTotals(rows, (t) => t.date.slice(0, 7)).sort((a, b) =>
-                a.name.localeCompare(b.name),
-            ),
-            // Each list ignores its own filter so you can switch between bars.
+            // Each chart ignores its own filter so you can switch between bars.
+            months: groupTotals(
+                filterTransactions(mine, { ...filter, from: undefined, to: undefined }),
+                (t) => t.date.slice(0, 7),
+            )
+                .sort((a, b) => a.name.localeCompare(b.name))
+                .slice(-12),
             categories: ranked({ ...filter, category: undefined }, (t) => t.category, 20),
             merchants: ranked(
                 { ...filter, merchant: undefined },
@@ -354,9 +358,27 @@ export function Dashboard({
 
                     <MonthlyChart
                         months={view.months}
+                        selected={(m) =>
+                            m >= (filter.from ?? "").slice(0, 7) &&
+                            m <= (filter.to ?? "9999").slice(0, 7)
+                        }
                         currency={currency}
-                        onPick={(m) => change(monthRange(m))}
+                        onPick={(m) =>
+                            change(
+                                m === today.slice(0, 7)
+                                    ? ranges["This month"]
+                                    : monthRange(m),
+                            )
+                        }
                     />
+                    {whole ? (
+                        <MoneyFlow rows={view.rows} accounts={accounts} currency={currency} />
+                    ) : (
+                        <p className="text-xs text-slate-400">
+                            Clear the account, tag, merchant and search filters to see money
+                            flow.
+                        </p>
+                    )}
                     <div className="grid gap-4 md:grid-cols-2">
                         <RankedBars
                             title="Spending by tag"

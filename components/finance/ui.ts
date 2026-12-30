@@ -9,3 +9,4 @@ export const field =
 // Checked for colour-blind separation and contrast against #142114.
 export const INCOME_COLOR = "#199e70";
 export const SPENDING_COLOR = "#d95926";
+export const DEBT_COLOR = "#3987e5";

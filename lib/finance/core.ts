@@ -316,36 +316,29 @@ export function categorize(
 const MATCHABLE = new Set([TRANSFER, "E-transfers", "Loan payments", INCOME, UNCATEGORIZED]);
 const MATCH_DAYS = 4;
 
-/**
- * Finds money moved between your own accounts: the same amount leaving one and
- * arriving in another within a few days. Returns the category for both sides:
- * a transfer, except that paying interest on your own credit line is a real cost.
- */
+type Movable = {
+    accountId: string;
+    currency?: string;
+    date: string;
+    amountCents: number;
+};
+
+/** Pairs the same amount leaving one account and arriving in another within a few days. */
 // ponytail: greedy and O(outs × ins); index by amount if history gets huge.
-export function matchTransfers(
-    rows: {
-        id: string;
-        accountId: string;
-        currency: string;
-        date: string;
-        amountCents: number;
-        category: string;
-        description: string;
-    }[],
-): Map<string, string> {
-    const matched = new Map<string, string>();
-    const open = rows.filter((r) => MATCHABLE.has(r.category));
-    const ins = open.filter((r) => r.amountCents > 0);
-    const outs = open
+function pairTransfers<T extends Movable>(rows: T[]): [out: T, into: T][] {
+    const ins = rows.filter((r) => r.amountCents > 0);
+    const outs = rows
         .filter((r) => r.amountCents < 0)
         .sort((a, b) => a.date.localeCompare(b.date));
     const gap = (a: string, b: string) =>
         Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
+    const used = new Set<T>();
+    const pairs: [T, T][] = [];
     for (const out of outs) {
         const best = ins
             .filter(
                 (i) =>
-                    !matched.has(i.id) &&
+                    !used.has(i) &&
                     i.amountCents === -out.amountCents &&
                     i.accountId !== out.accountId &&
                     i.currency === out.currency &&
@@ -353,10 +346,25 @@ export function matchTransfers(
             )
             .sort((a, b) => gap(a.date, out.date) - gap(b.date, out.date))[0];
         if (!best) continue;
-        matched.set(best.id, TRANSFER);
+        used.add(best);
+        pairs.push([out, best]);
+    }
+    return pairs;
+}
+
+/**
+ * Finds money moved between your own accounts. Returns the category for both sides:
+ * a transfer, except that paying interest on your own credit line is a real cost.
+ */
+export function matchTransfers(
+    rows: (Movable & { id: string; category: string; description: string })[],
+): Map<string, string> {
+    const matched = new Map<string, string>();
+    for (const [out, into] of pairTransfers(rows.filter((r) => MATCHABLE.has(r.category)))) {
+        matched.set(into.id, TRANSFER);
         matched.set(
             out.id,
-            /interest/i.test(best.description) ? "Fees & interest" : TRANSFER,
+            /interest/i.test(into.description) ? "Fees & interest" : TRANSFER,
         );
     }
     return matched;
@@ -459,4 +467,93 @@ export function groupTotals(
         count: ts.length,
         ...totals(ts),
     }));
+}
+
+export type FlowNode = {
+    id: string;
+    name: string;
+    kind: "in" | "borrowed" | "unknown-in" | "bank" | "spending" | "debt" | "kept" | "unknown";
+};
+export type FlowLink = { from: FlowNode; to: FlowNode; cents: number };
+
+const TOP_TAGS = 3;
+
+/**
+ * How money moved through your bank accounts: in, between them, and out. Each bank
+ * account balances exactly, so "stayed" less "from your balance" is cash kept.
+ * Expects one currency and every account, filtered by nothing but dates.
+ */
+export function moneyFlow(rows: Transaction[], accounts: Account[]): FlowLink[] {
+    const byId = new Map(accounts.map((a) => [a.id, a]));
+    const isBank = (id: string) => byId.get(id)?.kind === "bank";
+    const links = new Map<string, FlowLink>();
+    const add = (from: FlowNode, to: FlowNode, cents: number) => {
+        const key = `${from.id}>${to.id}`;
+        const link = links.get(key) ?? { from, to, cents: 0 };
+        link.cents += cents;
+        links.set(key, link);
+    };
+    const node = (kind: FlowNode["kind"], name: string, id = name): FlowNode => ({
+        id: `${kind}:${id}`,
+        name,
+        kind,
+    });
+    const account = (id: string) => node("bank", byId.get(id)!.name, id);
+
+    const transfers = rows.filter((t) => t.category === TRANSFER);
+    const paired = new Set<Transaction>();
+    const between = new Map<string, number>();
+    for (const [out, into] of pairTransfers(transfers)) {
+        paired.add(out).add(into);
+        const [a, b] = [out.accountId, into.accountId];
+        const cents = into.amountCents;
+        if (isBank(a) && isBank(b)) {
+            // Money sent back and forth is netted into one direction.
+            const [x, y] = [a, b].sort();
+            const key = JSON.stringify([x, y]);
+            between.set(key, (between.get(key) ?? 0) + (a === x ? cents : -cents));
+        } else if (isBank(a)) add(account(a), node("debt", byId.get(b)!.name, b), cents);
+        else if (isBank(b))
+            add(node("borrowed", `Borrowed: ${byId.get(a)!.name}`, a), account(b), cents);
+    }
+    for (const [key, cents] of between) {
+        const [x, y] = JSON.parse(key).map(account);
+        if (cents > 0) add(x, y, cents);
+        if (cents < 0) add(y, x, -cents);
+    }
+
+    const cash = rows.filter((t) => isBank(t.accountId));
+    for (const t of cash)
+        if (t.category === TRANSFER && !paired.has(t)) {
+            if (t.amountCents < 0)
+                add(account(t.accountId), node("unknown", "Unmatched transfers out"), -t.amountCents);
+            else add(node("unknown-in", "Unmatched transfers in"), account(t.accountId), t.amountCents);
+        }
+
+    // Everything else, net of refunds, by account and tag.
+    const spent = cash.filter((t) => t.category !== TRANSFER && t.category !== INCOME);
+    const top = groupTotals(spent, (t) => t.category)
+        .filter((g) => g.spending > 0)
+        .sort((a, b) => b.spending - a.spending)
+        .slice(0, TOP_TAGS)
+        .map((g) => g.name);
+    for (const id of new Set(cash.map((t) => t.accountId))) {
+        const mine = cash.filter((t) => t.accountId === id);
+        const sums = new Map<string, number>();
+        for (const t of mine) {
+            if (t.category === TRANSFER) continue;
+            const name =
+                t.category === INCOME || top.includes(t.category) ? t.category : "Other spending";
+            sums.set(name, (sums.get(name) ?? 0) + t.amountCents);
+        }
+        for (const [name, cents] of sums) {
+            if (cents < 0) add(account(id), node("spending", name), -cents);
+            if (cents > 0)
+                add(node("in", name === INCOME ? INCOME : "Refunds"), account(id), cents);
+        }
+        const change = mine.reduce((sum, t) => sum + t.amountCents, 0);
+        if (change > 0) add(account(id), node("kept", "Stayed in accounts"), change);
+        if (change < 0) add(node("unknown-in", "From your balance"), account(id), -change);
+    }
+    return [...links.values()];
 }

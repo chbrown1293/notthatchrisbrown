@@ -11,6 +11,7 @@ import {
     INCOME,
     mapCsv,
     merchantOf,
+    moneyFlow,
     parseCents,
     parseCsv,
     parseDate,
@@ -342,6 +343,52 @@ test("money moved between your own accounts isn't income or spending", async () 
     await db.query("insert into category_rules values ('AUTODEPOSIT ME', 'Income')");
     await recategorize(db);
     assert.equal(totals(await getTransactions(db)).income, 656018);
+});
+
+test("money flow follows pay through both banks and every account balances", () => {
+    const accounts = ["td:bank", "rbc:bank", "visa:credit", "amex:credit", "loc:credit"].map((s) => {
+        const [id, kind] = s.split(":");
+        return {
+            id, name: id, institution: "", kind: kind as "bank" | "credit", currency: "CAD",
+            balanceCents: null, balanceDate: null, source: "csv" as const, hidden: false, csvMapping: null,
+        };
+    });
+    const day = "2026-06-0";
+    const rows = (
+        [
+            ["td", 1, 500000, INCOME],
+            ["td", 1, -38000, "Loan payments"],
+            ["td", 2, -300000, TRANSFER], ["rbc", 2, 300000, TRANSFER],
+            ["rbc", 3, -5000, TRANSFER], ["td", 3, 5000, TRANSFER],
+            ["rbc", 3, -120000, TRANSFER], ["visa", 4, 120000, TRANSFER],
+            ["rbc", 3, -25000, TRANSFER], ["amex", 5, 25000, TRANSFER],
+            ["loc", 6, -150000, TRANSFER], ["rbc", 6, 150000, TRANSFER],
+            ["rbc", 6, -310000, "E-transfers"],
+            ["rbc", 7, -777, TRANSFER],
+            ["visa", 7, -9900, "Groceries"],
+        ] as const
+    ).map(([accountId, d, amountCents, category], id) => ({
+        id, accountId, date: day + d, amountCents, category, description: "X",
+    }));
+    const links = moneyFlow(rows, accounts);
+    const cents = (from: string, to: string) =>
+        links.find((l) => l.from.id === from && l.to.id === to)?.cents;
+    assert.equal(cents("in:Income", "bank:td"), 500000);
+    assert.equal(cents("bank:td", "spending:Loan payments"), 38000);
+    assert.equal(cents("bank:td", "bank:rbc"), 295000); // net of the 50.00 sent back
+    assert.equal(cents("bank:rbc", "bank:td"), undefined);
+    assert.equal(cents("bank:rbc", "debt:visa"), 120000);
+    assert.equal(cents("bank:rbc", "debt:amex"), 25000);
+    assert.equal(cents("borrowed:loc", "bank:rbc"), 150000);
+    assert.equal(cents("bank:rbc", "unknown:Unmatched transfers out"), 777);
+    const sum = (f: (l: (typeof links)[number]) => boolean) =>
+        links.filter(f).reduce((s, l) => s + l.cents, 0);
+    for (const id of ["bank:td", "bank:rbc"])
+        assert.equal(sum((l) => l.to.id === id), sum((l) => l.from.id === id));
+    assert.equal(
+        sum((l) => l.to.kind === "kept") - sum((l) => l.from.name === "From your balance"),
+        splitNet(rows, accounts).cash,
+    );
 });
 
 test("sync cooldown", async () => {

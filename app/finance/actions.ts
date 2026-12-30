@@ -2,13 +2,22 @@
 
 import { requireOwner } from "@/lib/auth";
 import {
-    CATEGORIES,
+    FIXED_TAGS,
     mapCsv,
     parseCsv,
     type CsvMapping,
     type Kind,
 } from "@/lib/finance/core";
-import { importCsv, pool, recategorize, transaction } from "@/lib/finance/db";
+import {
+    deleteTag,
+    getTags,
+    importCsv,
+    pool,
+    recategorize,
+    renameTag,
+    tagTransaction,
+    transaction,
+} from "@/lib/finance/db";
 import { connect, sync } from "@/lib/finance/simplefin";
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
@@ -148,33 +157,50 @@ export async function importCsvText(
     }
 }
 
-export async function setCategory(
+const tagName = (v: unknown) => text(v, 40).replace(/\s+/g, " ");
+const sameTag = (a: string) => (b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** An existing tag, or a new name to create. */
+export async function setTag(
     id: number,
-    category: string,
+    tag: string,
     pattern: string | null,
 ): Promise<Result> {
     await requireOwner();
     try {
-        if (!CATEGORIES.includes(category)) throw new Error("Unknown category");
         if (!Number.isSafeInteger(id)) throw new Error("Unknown transaction");
+        const name = tagName(tag);
+        const p = pattern === null ? null : text(pattern, 100).toUpperCase();
+        if (p !== null && p.length < 3)
+            throw new Error("Use at least 3 characters to match on");
         await transaction(async (db) => {
-            await db.query(
-                "update transactions set category = $2, category_locked = true where id = $1",
-                [id, category],
-            );
-            if (pattern !== null) {
-                const p = text(pattern, 100).toUpperCase();
-                if (p.length < 3) throw new Error("Use at least 3 characters for a rule");
-                await db.query(
-                    `insert into category_rules (pattern, category) values ($1, $2)
-                     on conflict (pattern) do update set category = excluded.category`,
-                    [p, category],
-                );
-                await recategorize(db);
-            }
+            // "web dev" and "Web Dev" are the same tag.
+            const known = (await getTags(db)).find(sameTag(name));
+            await tagTransaction(db, id, known ?? name, p);
         });
         revalidatePath("/finance");
         return { ok: true, message: "Saved." };
+    } catch (e) {
+        return say(e);
+    }
+}
+
+/** Renames a tag, or deletes it when `to` is null. */
+export async function changeTag(from: string, to: string | null): Promise<Result> {
+    await requireOwner();
+    try {
+        await transaction(async (db) => {
+            const tags = await getTags(db);
+            if (!tags.includes(from) || FIXED_TAGS.includes(from))
+                throw new Error("That tag can't be changed");
+            if (to === null) return deleteTag(db, from);
+            const name = tagName(to);
+            if (tags.some((t) => t !== from && sameTag(name)(t)))
+                throw new Error(`You already have a tag called ${name}`);
+            await renameTag(db, from, name);
+        });
+        revalidatePath("/finance");
+        return { ok: true, message: to === null ? "Tag deleted." : "Tag renamed." };
     } catch (e) {
         return say(e);
     }

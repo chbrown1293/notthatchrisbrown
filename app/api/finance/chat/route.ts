@@ -1,6 +1,6 @@
 import { signedInAsOwner } from "@/lib/auth";
 import { aiConfig, runTool, systemPrompt } from "@/lib/finance/chat";
-import { getAccounts, getTransactions, pool } from "@/lib/finance/db";
+import { getAccounts, getTags, getTransactions, pool } from "@/lib/finance/db";
 import { answer, explain, type ChatMessage } from "@/lib/finance/providers";
 import { today } from "@/lib/finance/today";
 
@@ -34,9 +34,10 @@ export async function POST(request: Request) {
         return new Response("Bad request", { status: 400 });
 
     const db = pool();
-    const [accounts, everything] = await Promise.all([
+    const [accounts, everything, tags] = await Promise.all([
         getAccounts(db),
         getTransactions(db),
+        getTags(db),
     ]);
     const currency = body.currency === "USD" ? "USD" : "CAD";
 
@@ -50,14 +51,14 @@ export async function POST(request: Request) {
             };
             try {
                 await answer(config, {
-                    system: systemPrompt(today(), currency, everything),
+                    system: systemPrompt(today(), currency, everything, tags),
                     messages,
                     signal: abort.signal,
                     onText: (text) => send({ type: "text", text }),
                     runTool: (name, args) => {
                         send({ type: "tool", name, args });
                         return JSON.stringify(
-                            runTool(name, args, accounts, everything, currency),
+                            runTool(name, args, accounts, everything, currency, tags),
                         );
                     },
                 });

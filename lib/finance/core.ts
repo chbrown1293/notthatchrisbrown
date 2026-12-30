@@ -29,9 +29,11 @@ export type Rule = { pattern: string; category: string };
 export const INCOME = "Income";
 export const TRANSFER = "Transfers & card payments";
 export const UNCATEGORIZED = "Uncategorized";
-export const CATEGORIES = [
+/** Tags the totals depend on, so they can't be renamed or deleted. */
+export const FIXED_TAGS = [INCOME, TRANSFER, UNCATEGORIZED];
+const STARTER_TAGS = [
     "Groceries",
-    "Restaurants",
+    "Eating out",
     "Transport",
     "Housing",
     "Utilities & phone",
@@ -45,10 +47,24 @@ export const CATEGORIES = [
     "Fees & interest",
     "E-transfers",
     "Cash",
-    INCOME,
-    TRANSFER,
-    UNCATEGORIZED,
 ];
+
+/** Starter tag → your name for it, or Uncategorized once you delete it. */
+export type TagNames = Record<string, string>;
+
+/** Every tag you can pick: starters under your names, your own, then the fixed ones. */
+export function tagList(names: TagNames, used: string[]): string[] {
+    const mine = new Set([...STARTER_TAGS.map((s) => names[s] ?? s), ...used]);
+    FIXED_TAGS.forEach((t) => mine.delete(t));
+    return [...[...mine].sort((a, b) => a.localeCompare(b)), ...FIXED_TAGS];
+}
+
+/** Points starters now called `from` at `to`. */
+export function renameStarters(names: TagNames, from: string, to: string): TagNames {
+    const next = { ...names };
+    for (const s of STARTER_TAGS) if ((names[s] ?? s) === from) next[s] = to;
+    return next;
+}
 
 // ── Money ────────────────────────────────────────────────────────────────────
 
@@ -263,7 +279,7 @@ const STARTER_RULES: [RegExp, string][] = [
     [/\be[- ]?(transfer|tfr|trf)/i, "E-transfers"],
     [/\bln pymt\b|\bloan (payment|pymt|pmt)/i, "Loan payments"],
     [/\batm\b|cash withdrawal|abm withdrawal/i, "Cash"],
-    [/uber\s?\*?\s?eats|doordash|skip ?the ?dishes|restaurant|mcdonald|tim hortons|starbucks|subway|pizza|cafe|coffee|sushi|\bpub\b|\bgrill\b|a&w|wendy|burger|shawarma|bistro|bakery/i, "Restaurants"],
+    [/uber\s?\*?\s?eats|doordash|skip ?the ?dishes|restaurant|mcdonald|tim hortons|starbucks|subway|pizza|cafe|coffee|sushi|\bpub\b|\bgrill\b|a&w|wendy|burger|shawarma|bistro|bakery/i, "Eating out"],
     [/loblaw|sobeys|\bmetro\b|no ?frills|farm boy|food basics|freshco|longo|costco wholesale|walmart|superstore|safeway|iga\b|grocer|whole foods|save.?on.?foods|askews/i, "Groceries"],
     [/uber|lyft|presto|oc ?transpo|\bttc\b|via rail|petro|esso|shell|ultramar|canadian tire gas|parking|\bgas\b|canco|centex|car wash|auto parts/i, "Transport"],
     [/netflix|spotify|disney|crave|apple\.com\/bill|google \*|youtube|openai|anthropic|claude|github|patreon|prime member|name-?cheap|vercel|\brailway\b|amazon web services/i, "Subscriptions"],
@@ -364,6 +380,15 @@ export function merchantOf(description: string): string {
         .split(/\s+/);
     const cut = words.findIndex((w, i) => i > 0 && /[\d#]/.test(w));
     return (cut < 0 ? words : words.slice(0, cut)).slice(0, 4).join(" ");
+}
+
+/** Rule text to suggest: the merchant name, cut back until the description contains it. */
+export function patternFor(description: string): string {
+    const d = description.toUpperCase();
+    const words = merchantOf(description).split(" ");
+    while (words.length && !d.includes(words.join(" "))) words.pop();
+    const found = words.join(" ");
+    return found.length >= 3 ? found : d.trim().slice(0, 100);
 }
 
 // ── Filtering and totals (shared by the dashboard and the AI chat) ───────────

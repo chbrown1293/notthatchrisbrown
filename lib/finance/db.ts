@@ -3,12 +3,16 @@ import {
     categorize,
     guessKind,
     matchTransfers,
+    renameStarters,
+    tagList,
+    UNCATEGORIZED,
     withOccurrence,
     type Account,
     type CsvMapping,
     type CsvRow,
     type Kind,
     type Rule,
+    type TagNames,
     type Transaction,
 } from "./core.ts";
 import { sha256 } from "./secrets.ts";
@@ -79,6 +83,18 @@ export async function getTransactions(db: Db): Promise<Transaction[]> {
 
 export async function getRules(db: Db): Promise<Rule[]> {
     return (await db.query("select pattern, category from category_rules")).rows;
+}
+
+async function getTagNames(db: Db): Promise<TagNames> {
+    return JSON.parse((await getSetting(db, "tag_names")) ?? "{}");
+}
+
+export async function getTags(db: Db): Promise<string[]> {
+    const names = await getTagNames(db);
+    const { rows } = await db.query(
+        "select category from transactions union select category from category_rules",
+    );
+    return tagList(names, rows.map((r) => r.category));
 }
 
 export async function getSetting(db: Db, key: string): Promise<string | null> {
@@ -239,6 +255,7 @@ export async function upsertSyncedAccount(
 /** Re-applies rules and transfer matching to everything you haven't categorized by hand. */
 export async function recategorize(db: Db) {
     const rules = await getRules(db);
+    const names = await getTagNames(db);
     const { rows } = await db.query(
         `select t.id::text as id, t.description, t.amount_cents::float8 as amount,
                 t.category, t.category_locked as locked, t.date::text as date,
@@ -259,11 +276,14 @@ export async function recategorize(db: Db) {
     }));
     const transfers = matchTransfers(next);
     const changed = next
-        .map((r) => ({
-            id: r.id,
-            old: r.old,
-            category: (!r.yours && transfers.get(r.id)) || r.category,
-        }))
+        .map((r) => {
+            const auto = transfers.get(r.id) ?? r.category;
+            return {
+                id: r.id,
+                old: r.old,
+                category: r.yours ? r.category : (names[auto] ?? auto),
+            };
+        })
         .filter((r) => r.category !== r.old);
     if (!changed.length) return;
     await db.query(
@@ -272,4 +292,50 @@ export async function recategorize(db: Db) {
          where t.id = r.id`,
         [JSON.stringify(changed)],
     );
+}
+
+/** Tags one transaction, or with a pattern everything past and future containing it. */
+export async function tagTransaction(
+    db: Db,
+    id: number,
+    tag: string,
+    pattern: string | null,
+) {
+    if (pattern !== null) {
+        await db.query(
+            `insert into category_rules (pattern, category) values ($1, $2)
+             on conflict (pattern) do update set category = excluded.category`,
+            [pattern, tag],
+        );
+        await db.query("update transactions set category_locked = false where id = $1", [id]);
+        await recategorize(db);
+    }
+    // With a rule this only touches the row if a more specific rule won.
+    await db.query(
+        `update transactions set category = $2, category_locked = true
+         where id = $1 and ($3 or category <> $2)`,
+        [id, tag, pattern === null],
+    );
+}
+
+export async function renameTag(db: Db, from: string, to: string) {
+    await setSetting(
+        db,
+        "tag_names",
+        JSON.stringify(renameStarters(await getTagNames(db), from, to)),
+    );
+    for (const table of ["transactions", "category_rules"])
+        await db.query(`update ${table} set category = $2 where category = $1`, [from, to]);
+}
+
+/** Removes a tag and its rules; its transactions go back to automatic tagging. */
+export async function deleteTag(db: Db, tag: string) {
+    await setSetting(
+        db,
+        "tag_names",
+        JSON.stringify(renameStarters(await getTagNames(db), tag, UNCATEGORIZED)),
+    );
+    await db.query("delete from category_rules where category = $1", [tag]);
+    await db.query("update transactions set category_locked = false where category = $1", [tag]);
+    await recategorize(db);
 }

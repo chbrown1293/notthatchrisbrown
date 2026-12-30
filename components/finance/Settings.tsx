@@ -1,6 +1,7 @@
 "use client";
 
 import {
+    changeTag,
     connectSimplefin,
     createAccount,
     deleteRule,
@@ -8,6 +9,7 @@ import {
     updateAccount,
 } from "@/app/finance/actions";
 import {
+    FIXED_TAGS,
     formatCents,
     guessMapping,
     mapCsv,
@@ -25,10 +27,12 @@ type Say = (r: { ok: boolean; message: string }) => void;
 export function Settings({
     accounts,
     rules,
+    tags,
     connected,
 }: {
     accounts: Account[];
     rules: Rule[];
+    tags: string[];
     connected: boolean;
 }) {
     const [note, setNote] = useState<{ ok: boolean; message: string } | null>(null);
@@ -45,6 +49,7 @@ export function Settings({
             <Connect connected={connected} say={setNote} />
             <Accounts accounts={accounts} say={setNote} />
             <Import accounts={accounts} say={setNote} />
+            <Tags tags={tags} say={setNote} />
             <Rules rules={rules} say={setNote} />
         </div>
     );
@@ -388,12 +393,68 @@ function Import({ accounts, say }: { accounts: Account[]; say: Say }) {
     );
 }
 
+function Tags({ tags, say }: { tags: string[]; say: Say }) {
+    const [busy, start] = useTransition();
+    return (
+        <section className={card}>
+            <h2 className="mb-1 font-bold">Tags</h2>
+            <p className="mb-3 text-sm text-slate-400">
+                To add a tag, pick “New tag…” on any transaction.
+            </p>
+            <ul className="space-y-2 text-sm">
+                {tags
+                    .filter((t) => !FIXED_TAGS.includes(t))
+                    .map((t) => (
+                        <li key={t}>
+                            <form
+                                className="flex flex-wrap items-center gap-2"
+                                onSubmit={(e) => {
+                                    e.preventDefault();
+                                    const to = String(new FormData(e.currentTarget).get("name"));
+                                    start(async () => say(await changeTag(t, to)));
+                                }}
+                            >
+                                <input
+                                    name="name"
+                                    aria-label={`Name of tag ${t}`}
+                                    className={`${field} min-w-32 flex-1`}
+                                    defaultValue={t}
+                                    maxLength={40}
+                                    required
+                                />
+                                <button className={quiet} disabled={busy}>
+                                    Rename
+                                </button>
+                                <button
+                                    type="button"
+                                    className={quiet}
+                                    disabled={busy}
+                                    aria-label={`Delete tag ${t}`}
+                                    onClick={() => {
+                                        if (
+                                            confirm(
+                                                `Delete “${t}” and its rules? Its transactions go back to automatic tagging.`,
+                                            )
+                                        )
+                                            start(async () => say(await changeTag(t, null)));
+                                    }}
+                                >
+                                    Delete
+                                </button>
+                            </form>
+                        </li>
+                    ))}
+            </ul>
+        </section>
+    );
+}
+
 function Rules({ rules, say }: { rules: Rule[]; say: Say }) {
     const [busy, start] = useTransition();
     if (!rules.length) return null;
     return (
         <section className={card}>
-            <h2 className="mb-3 font-bold">Your category rules</h2>
+            <h2 className="mb-3 font-bold">Your tag rules</h2>
             <ul className="divide-y divide-white/5 text-sm">
                 {rules.map((r) => (
                     <li key={r.pattern} className="flex items-center gap-3 py-2">

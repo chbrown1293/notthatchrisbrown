@@ -14,6 +14,7 @@ import {
     parseCents,
     parseCsv,
     parseDate,
+    patternFor,
     splitNet,
     totals,
     TRANSFER,
@@ -22,11 +23,15 @@ import {
 import { aiConfig, runTool } from "./chat.ts";
 import {
     countLoginAttempt,
+    deleteTag,
     getAccounts,
+    getTags,
     getTransactions,
     importCsv,
     recategorize,
+    renameTag,
     setSetting,
+    tagTransaction,
 } from "./db.ts";
 import {
     decrypt,
@@ -123,7 +128,7 @@ test("categories", () => {
     assert.equal(c("ONLINE BANKING TRANSFER - 1234"), TRANSFER);
     assert.equal(c("INTERAC E-TRANSFER TO SAM"), "E-transfers");
     assert.equal(c("ONLINE BANKING PAYMENT HYDRO OTTAWA"), "Utilities & phone");
-    assert.equal(c("UBER EATS TORONTO"), "Restaurants");
+    assert.equal(c("UBER EATS TORONTO"), "Eating out");
     assert.equal(c("UBER TRIP"), "Transport");
     assert.equal(c("ACME CO", 5000, "bank"), INCOME);
     assert.equal(c("ACME CO", 5000, "credit"), UNCATEGORIZED);
@@ -174,7 +179,7 @@ test("syncing twice adds nothing and keeps your category", async () => {
     assert.deepEqual(
         rows.map((r) => [r.amountCents, r.category]),
         [
-            [-600, "Restaurants"],
+            [-600, "Eating out"],
             [-500, "Travel"],
         ],
     );
@@ -241,6 +246,59 @@ test("a new rule updates old rows except hand-set ones", async () => {
         (await getTransactions(db)).map((r) => r.category),
         ["Travel", "Cash"],
     );
+});
+
+test("tags: future transactions, overlaps, renaming and deleting", async () => {
+    const add = async (...rows: ReturnType<typeof tx>[]) => {
+        await applyAccountSet(db, bankSet(rows));
+        await recategorize(db);
+    };
+    const tagOf = async (description: string) =>
+        (await getTransactions(db)).find((t) => t.description === description)!;
+    await add(
+        tx("1", "2026-06-01", "-5.00", "ZORP HOSTING 1"),
+        tx("2", "2026-06-02", "-5.00", "ZORP CAFE"),
+        tx("3", "2026-06-03", "-5.00", "SAFEWAY 9"),
+        tx("4", "2026-06-04", "-5.00", "ZORP BY HAND"),
+    );
+    await tagTransaction(db, (await tagOf("ZORP BY HAND")).id, "Gifts", null);
+    await tagTransaction(db, (await tagOf("ZORP HOSTING 1")).id, "Web dev", "ZORP");
+    await add(tx("5", "2026-07-01", "-5.00", "ZORP HOSTING 2"));
+    assert.equal((await tagOf("ZORP HOSTING 2")).category, "Web dev");
+    assert.equal((await tagOf("ZORP BY HAND")).category, "Gifts");
+
+    // The longer rule wins, even against a later shorter one.
+    await tagTransaction(db, (await tagOf("ZORP CAFE")).id, "Eating out", "ZORP CAFE");
+    await add(tx("6", "2026-07-02", "-5.00", "ZORP CAFE 2"));
+    assert.equal((await tagOf("ZORP CAFE 2")).category, "Eating out");
+    assert.equal((await tagOf("ZORP HOSTING 1")).category, "Web dev");
+
+    // Renames carry over to rules and to automatic tagging.
+    await renameTag(db, "Web dev", "Hosting");
+    await renameTag(db, "Groceries", "Food");
+    await add(
+        tx("7", "2026-07-03", "-5.00", "ZORP HOSTING 3"),
+        tx("8", "2026-07-04", "-5.00", "SAFEWAY 10"),
+    );
+    assert.equal((await tagOf("ZORP HOSTING 3")).category, "Hosting");
+    assert.equal((await tagOf("SAFEWAY 9")).category, "Food");
+    assert.equal((await tagOf("SAFEWAY 10")).category, "Food");
+    let tags = await getTags(db);
+    assert.ok(tags.includes("Food") && !tags.includes("Groceries"));
+
+    await deleteTag(db, "Hosting");
+    await deleteTag(db, "Food");
+    await deleteTag(db, "Gifts");
+    for (const d of ["ZORP HOSTING 1", "SAFEWAY 9", "ZORP BY HAND"])
+        assert.equal((await tagOf(d)).category, UNCATEGORIZED);
+    tags = await getTags(db);
+    assert.ok(!tags.some((t) => ["Hosting", "Food", "Groceries", "Gifts"].includes(t)));
+    assert.ok(tags.includes(INCOME));
+});
+
+test("suggested rule text always matches its own transaction", () => {
+    for (const d of ["AMZN*MKTP CA 123", "SQ *TIM HORTONS #12", "Zorp   Web  Hosting", "A1"])
+        assert.ok(d.toUpperCase().includes(patternFor(d)), d);
 });
 
 test("money moved between your own accounts isn't income or spending", async () => {
@@ -393,7 +451,7 @@ test("chat lookups give exact totals, leave out hidden accounts and reject bad i
         id: 1, accountId, date: "2026-01-01", amountCents, description: "X", category: "Travel",
     });
     const run = (args: Record<string, unknown>) =>
-        runTool("summarize", args, [account("a", false), account("h", true)], [t("a", -1010), t("a", -20), t("h", -5000)], "CAD") as {
+        runTool("summarize", args, [account("a", false), account("h", true)], [t("a", -1010), t("a", -20), t("h", -5000)], "CAD", ["Travel"]) as {
             totals: { spending: string };
             error?: string;
         };

@@ -3,7 +3,6 @@
 import { syncNow } from "@/app/finance/actions";
 import {
     addDays,
-    CATEGORIES,
     filterTransactions,
     formatCents,
     groupTotals,
@@ -20,7 +19,7 @@ import type { AiConfig } from "@/lib/finance/chat";
 import type { SyncStatus } from "@/lib/finance/simplefin";
 import { LogOut, RefreshCw, X } from "lucide-react";
 import { signOut } from "next-auth/react";
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useState, useSyncExternalStore, useTransition } from "react";
 import { Chat } from "./Chat";
 import { MonthlyChart, RankedBars } from "./Charts";
 import { Settings } from "./Settings";
@@ -42,10 +41,27 @@ function presets(today: string) {
     } as Record<string, { from?: string; to?: string }>;
 }
 
+const never = () => () => {};
+
+/** Written by the browser, in its own time zone: the server's zone data can be out of date. */
+function LocalTime({ at }: { at: string }) {
+    const shown = useSyncExternalStore(
+        never,
+        () =>
+            new Date(at).toLocaleString("en-CA", {
+                dateStyle: "medium",
+                timeStyle: "short",
+            }),
+        () => "…",
+    );
+    return <time dateTime={at}>{shown}</time>;
+}
+
 export function Dashboard({
     accounts,
     transactions,
     rules,
+    tags,
     connected,
     syncStatus,
     today,
@@ -54,6 +70,7 @@ export function Dashboard({
     accounts: Account[];
     transactions: Transaction[];
     rules: Rule[];
+    tags: string[];
     connected: boolean;
     syncStatus: SyncStatus | null;
     today: string;
@@ -122,9 +139,13 @@ export function Dashboard({
                     <h1 className="text-2xl font-black">Finance</h1>
                     {connected && (
                         <p className="text-xs text-slate-400">
-                            {syncStatus?.at
-                                ? `Last refreshed ${new Date(syncStatus.at).toLocaleString("en-CA", { timeZone: "America/Vancouver", dateStyle: "medium", timeStyle: "short" })}`
-                                : "Not refreshed yet"}
+                            {syncStatus?.at ? (
+                                <>
+                                    Last refreshed <LocalTime at={syncStatus.at} />
+                                </>
+                            ) : (
+                                "Not refreshed yet"
+                            )}
                         </p>
                     )}
                 </div>
@@ -194,7 +215,12 @@ export function Dashboard({
             </nav>
 
             {tab === "Settings" && (
-                <Settings accounts={accounts} rules={rules} connected={connected} />
+                <Settings
+                    accounts={accounts}
+                    rules={rules}
+                    tags={tags}
+                    connected={connected}
+                />
             )}
             {/* Kept mounted so switching tabs doesn't lose the conversation. */}
             <div hidden={tab !== "Chat"}>
@@ -247,15 +273,15 @@ export function Dashboard({
                                 ))}
                         </select>
                         <select
-                            aria-label="Category"
+                            aria-label="Tag"
                             className={`${field} max-w-48`}
                             value={filter.category ?? ""}
                             onChange={(e) =>
                                 change({ category: e.target.value || undefined })
                             }
                         >
-                            <option value="">All categories</option>
-                            {CATEGORIES.map((c) => (
+                            <option value="">All tags</option>
+                            {tags.map((c) => (
                                 <option key={c}>{c}</option>
                             ))}
                         </select>
@@ -289,7 +315,7 @@ export function Dashboard({
                                 <button
                                     key={k}
                                     className={quiet}
-                                    aria-label={`Clear ${k} filter`}
+                                    aria-label={`Clear ${k === "category" ? "tag" : k} filter`}
                                     onClick={() => change({ [k]: undefined })}
                                 >
                                     {filter[k]} <X size={14} />
@@ -333,7 +359,7 @@ export function Dashboard({
                     />
                     <div className="grid gap-4 md:grid-cols-2">
                         <RankedBars
-                            title="Spending by category"
+                            title="Spending by tag"
                             rows={view.categories}
                             currency={currency}
                             selected={filter.category}
@@ -373,6 +399,8 @@ export function Dashboard({
                     <Transactions
                         key={JSON.stringify(filter)}
                         rows={view.rows}
+                        all={transactions}
+                        tags={tags}
                         accounts={accounts}
                         currency={currency}
                     />

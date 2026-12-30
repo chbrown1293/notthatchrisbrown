@@ -438,16 +438,44 @@ export function totals(transactions: Transaction[]) {
     return { income, spending, net: income - spending };
 }
 
+/** Credit lines and loans, as opposed to cards used for shopping. */
+// ponytail: goes by the account's name; add a setting if a bank's naming ever fools it.
+export const isLoan = (a: Pick<Account, "kind" | "name">) =>
+    a.kind === "credit" && /loan|line of credit|credit line|mortgage|heloc|\bloc\b/i.test(a.name);
+
+const pairCache = new WeakMap<Transaction[], [Transaction, Transaction][]>();
+function transferPairs(all: Transaction[]) {
+    let pairs = pairCache.get(all);
+    if (!pairs) pairCache.set(all, (pairs = pairTransfers(all.filter((t) => t.category === TRANSFER))));
+    return pairs;
+}
+
 /**
- * Splits what's left after spending into cash that stayed in your bank accounts
- * and debt paid down (negative = borrowed). Only meaningful across all accounts.
- * A card payment still in transit already counts as debt paid down.
+ * Splits what's left after spending into cash that stayed in your bank accounts, credit
+ * lines and loans paid down (negative = borrowed), and cards paid beyond new purchases
+ * (negative = charged more than you paid). Only meaningful across all accounts.
+ * `all` lets a payment match its other side just outside the period. Payments still on
+ * the way count under cards.
  */
-export function splitNet(transactions: Transaction[], accounts: Account[]) {
+export function splitNet(transactions: Transaction[], accounts: Account[], all = transactions) {
     const bank = new Set(accounts.filter((a) => a.kind === "bank").map((a) => a.id));
+    const loans = new Set(accounts.filter(isLoan).map((a) => a.id));
+    const period = new Set(transactions);
     let cash = 0;
-    for (const t of transactions) if (bank.has(t.accountId)) cash += t.amountCents;
-    return { cash, debtPaid: totals(transactions).net - cash };
+    let debtPaid = 0;
+    for (const t of transactions) {
+        if (bank.has(t.accountId)) cash += t.amountCents;
+        // Interest or purchases charged to the line itself.
+        else if (loans.has(t.accountId) && t.category !== TRANSFER) debtPaid += t.amountCents;
+    }
+    // Dated by the bank's side, like the cash.
+    for (const [out, into] of transferPairs(all)) {
+        if (bank.has(out.accountId) && loans.has(into.accountId) && period.has(out))
+            debtPaid += into.amountCents;
+        if (loans.has(out.accountId) && bank.has(into.accountId) && period.has(into))
+            debtPaid -= into.amountCents;
+    }
+    return { cash, debtPaid, cardsPaid: totals(transactions).net - cash - debtPaid };
 }
 
 export function groupTotals(

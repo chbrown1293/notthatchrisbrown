@@ -117,7 +117,7 @@ export function Dashboard({
         return {
             rows,
             sum: totals(rows),
-            split: splitNet(rows, accounts),
+            split: splitNet(rows, accounts, transactions),
             // Each chart ignores its own filter so you can switch between bars.
             months: groupTotals(
                 filterTransactions(mine, { ...filter, from: undefined, to: undefined }),
@@ -139,7 +139,8 @@ export function Dashboard({
             (k) => ranges[k].from === filter.from && ranges[k].to === filter.to,
         ) ?? "Custom";
     const { income, spending, net } = view.sum;
-    const { cash, debtPaid } = view.split;
+    const { cash } = view.split;
+    const settled = net - cash; // both only bridge purchases or rent until payday
     // Following money between accounts only adds up when nothing but dates is filtered.
     const whole =
         !filter.accountId && !filter.category && !filter.merchant && !filter.search;
@@ -383,8 +384,10 @@ export function Dashboard({
                             ...(whole
                                 ? [
                                       [
-                                          debtPaid < 0 ? "Debt added" : "Debt paid down",
-                                          formatCents(Math.abs(debtPaid), currency),
+                                          settled < 0
+                                              ? "Put on cards & credit line"
+                                              : "Paid off cards & credit line",
+                                          formatCents(Math.abs(settled), currency),
                                       ],
                                       ["Kept in cash", formatCents(cash, currency)],
                                   ]
@@ -400,7 +403,7 @@ export function Dashboard({
                         Transfers and card payments aren&apos;t counted. Spending is net of
                         refunds.
                         {whole &&
-                            " What's left went to paying down cards and credit lines, or stayed in your bank accounts."}
+                            " What's left stayed in your bank accounts or paid off earlier purchases and borrowing: payments to cards and credit lines, minus what you newly put on them."}
                     </p>
 
                     <MonthlyChart

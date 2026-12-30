@@ -1,4 +1,4 @@
-import { addDays, INCOME, merchantOf, moneyFlow, TRANSFER, type Account, type Transaction } from "./core.ts";
+import { addDays, INCOME, isLoan, merchantOf, moneyFlow, TRANSFER, type Account, type Transaction } from "./core.ts";
 
 const RHYTHMS = [
     { name: "every week", from: 6, to: 8 },
@@ -42,7 +42,7 @@ export function facts(accounts: Account[], all: Transaction[], currency: string,
     const money = (cents: number) => (cents / 100).toFixed(2);
     const lines = mine.map((a) => {
         const dates = rows.filter((t) => t.accountId === a.id).map((t) => t.date).sort();
-        return `- ${a.institution} ${a.name}: ${a.kind === "credit" ? "card, credit line or loan" : "bank account"}, balance ${
+        return `- ${a.institution} ${a.name}: ${a.kind === "bank" ? "bank account" : isLoan(a) ? "credit line or loan" : "card for purchases"}, balance ${
             a.balanceCents === null ? "unknown" : money(a.balanceCents)
         }, ${dates.length ? `transactions from ${dates[0]} to ${dates.at(-1)}` : "no transactions available"}`;
     });

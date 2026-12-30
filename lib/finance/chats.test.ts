@@ -80,7 +80,7 @@ test("the AI starts with coverage dates and flows, without hidden accounts", () 
         "CAD",
         "2026-12-30",
     );
-    assert.match(text, /mycard: card, credit line or loan.*from 2026-12-02/);
+    assert.match(text, /mycard: card for purchases.*from 2026-12-02/);
     assert.match(text, /mybank -> mycard: 20\.00/);
     assert.doesNotMatch(text, /secret|777/);
     assert.match(systemPrompt("2026-12-30", "CAD", [], [], "", undefined, text), /mybank -> mycard/);

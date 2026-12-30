@@ -9,6 +9,7 @@ import {
 } from "@/lib/finance/chat";
 import { dashboardInput } from "@/lib/finance/dashboardSchema";
 import { getAccounts, getDashboards, getSetting, getTags, getTransactions, pool } from "@/lib/finance/db";
+import { facts } from "@/lib/finance/facts";
 import { forChat } from "@/lib/finance/investments";
 import { currentInvestments } from "@/lib/finance/loadInvestments";
 import { answer, explain, type ChatMessage } from "@/lib/finance/providers";
@@ -31,7 +32,7 @@ export async function POST(request: Request) {
 
     const body = await request.json().catch(() => null);
     const messages: ChatMessage[] = [];
-    for (const m of Array.isArray(body?.messages) ? body.messages.slice(-19) : [])
+    for (const m of Array.isArray(body?.messages) ? body.messages.slice(-39) : [])
         if (
             (m?.role === "user" || m?.role === "assistant") &&
             typeof m.content === "string" &&
@@ -80,13 +81,22 @@ export async function POST(request: Request) {
             };
             try {
                 await answer(config, {
-                    system: systemPrompt(today(), currency, everything, tags, about ?? "", dashboards),
+                    system: systemPrompt(
+                        today(), currency, everything, tags, about ?? "", dashboards,
+                        facts(accounts, everything, currency, today()),
+                    ),
                     messages,
                     signal: abort.signal,
                     onText: (text) => send({ type: "text", text }),
                     runTool: (name, args) => {
-                        send({ type: "tool", name, args });
+                        if (name !== "suggest_note") send({ type: "tool", name, args });
                         if (name === "investments") return (investments ??= getInvestments());
+                        if (name === "suggest_note") {
+                            const note = typeof args.note === "string" ? args.note.trim().slice(0, 500) : "";
+                            if (!note) return JSON.stringify({ error: "note is empty" });
+                            send({ type: "note", text: note });
+                            return JSON.stringify({ shown_to_user: true, saved: false });
+                        }
                         if (name === "get_dashboard")
                             return JSON.stringify(getDashboardTool(args.id, dashboards));
                         if (name === "preview_dashboard") {

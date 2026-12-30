@@ -15,6 +15,7 @@ import {
     type TagNames,
     type Transaction,
 } from "./core.ts";
+import { renameTagInChats } from "./chats.ts";
 import { renameTagIn } from "./dashboard.ts";
 import type { DashboardDraft, SavedDashboard } from "./dashboardSchema.ts";
 import { sha256 } from "./secrets.ts";
@@ -329,6 +330,7 @@ export async function renameTag(db: Db, from: string, to: string) {
     for (const table of ["transactions", "category_rules"])
         await db.query(`update ${table} set category = $2 where category = $1`, [from, to]);
     await setDashboards(db, renameTagIn(await getDashboards(db), from, to));
+    await renameTagInChats(db, from, to);
 }
 
 // ── Dashboards ───────────────────────────────────────────────────────────────

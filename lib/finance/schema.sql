@@ -38,3 +38,12 @@ create table if not exists settings (
     value text not null,
     updated_at timestamptz not null default now()
 );
+
+create table if not exists chats (
+    id uuid primary key,
+    title text not null,
+    -- json, not jsonb: it keeps key order, so an asset can be compared with a saved dashboard
+    messages json not null,
+    assets json not null default '[]',
+    updated_at timestamptz not null default now()
+);

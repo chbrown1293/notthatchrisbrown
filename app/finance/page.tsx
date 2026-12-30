@@ -2,6 +2,7 @@ import { Dashboard } from "@/components/finance/Dashboard";
 import { SignIn } from "@/components/finance/SignIn";
 import { signedInAsOwner } from "@/lib/auth";
 import { aiConfig } from "@/lib/finance/chat";
+import { listChats } from "@/lib/finance/chats";
 import {
     getAccounts,
     getRules,
@@ -21,7 +22,7 @@ export default async function FinancePage() {
     if (!(await signedInAsOwner())) return <SignIn />;
 
     const db = pool();
-    const [accounts, transactions, rules, access, status, tags, about, dashboards] = await Promise.all([
+    const [accounts, transactions, rules, access, status, tags, about, dashboards, chats] = await Promise.all([
         getAccounts(db),
         getTransactions(db),
         getRules(db),
@@ -30,6 +31,7 @@ export default async function FinancePage() {
         getTags(db),
         getSetting(db, "about"),
         getDashboards(db),
+        listChats(db),
     ]);
     return (
         <Dashboard
@@ -39,6 +41,7 @@ export default async function FinancePage() {
             tags={tags}
             about={about ?? ""}
             dashboards={dashboards}
+            chats={chats}
             connected={access !== null}
             syncStatus={status ? (JSON.parse(status) as SyncStatus) : null}
             today={today()}

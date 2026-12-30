@@ -15,6 +15,7 @@ import {
     type Rule,
     type Transaction,
 } from "@/lib/finance/core";
+import type { ChatSummary } from "@/lib/finance/chats";
 import type { AiConfig } from "@/lib/finance/chat";
 import type { SyncStatus } from "@/lib/finance/simplefin";
 import { LogOut, RefreshCw, X } from "lucide-react";
@@ -53,6 +54,7 @@ export function Dashboard({
     tags,
     about,
     dashboards,
+    chats,
     connected,
     syncStatus,
     today,
@@ -64,6 +66,7 @@ export function Dashboard({
     tags: string[];
     about: string;
     dashboards: SavedDashboard[];
+    chats: ChatSummary[];
     connected: boolean;
     syncStatus: SyncStatus | null;
     today: string;
@@ -239,6 +242,8 @@ export function Dashboard({
             <div hidden={tab !== "Chat"}>
                 <Chat
                     ai={ai}
+                    past={chats}
+                    dashboards={dashboards}
                     context={context}
                     preview={preview}
                     onPreview={setPreview}

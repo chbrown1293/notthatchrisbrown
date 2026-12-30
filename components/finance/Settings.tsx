@@ -82,7 +82,7 @@ function About({ about, say }: { about: string; say: Say }) {
                     aria-describedby="about-help"
                     className={`${field} block w-full`}
                     rows={6}
-                    maxLength={2000}
+                    maxLength={6000}
                     placeholder="I'm paid every two weeks into one account, then move money to another to pay my cards…"
                     value={text}
                     onChange={(e) => setText(e.target.value)}

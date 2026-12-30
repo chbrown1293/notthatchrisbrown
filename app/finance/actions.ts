@@ -8,10 +8,18 @@ import {
     type CsvMapping,
     type Kind,
 } from "@/lib/finance/core";
+import {
+    chatInput,
+    getChat,
+    putChat,
+    type ChatSummary,
+    type SavedChat,
+} from "@/lib/finance/chats";
 import { dashboardInput, type DashboardDraft } from "@/lib/finance/dashboardSchema";
 import {
     deleteTag,
     getDashboards,
+    getSetting,
     getTags,
     importCsv,
     pool,
@@ -33,6 +41,9 @@ import { revalidatePath } from "next/cache";
 // Next.js rejects calls whose Origin doesn't match the site.
 
 type Result = { ok: boolean; message: string };
+
+const MAX_ABOUT = 6000;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const say = (e: unknown): Result => ({
     ok: false,
@@ -168,11 +179,59 @@ export async function importCsvText(
 export async function saveAbout(about: string): Promise<Result> {
     await requireOwner();
     try {
-        if (typeof about !== "string" || about.length > 2000)
-            throw new Error("Keep it under 2,000 characters");
+        if (typeof about !== "string" || about.length > MAX_ABOUT)
+            throw new Error(`Keep it under ${MAX_ABOUT.toLocaleString("en-CA")} characters`);
         await setSetting(pool(), "about", about.trim());
         revalidatePath("/finance");
         return { ok: true, message: "Saved. The chat will use it from your next question." };
+    } catch (e) {
+        return say(e);
+    }
+}
+
+/** Adds one line to the same notes, after a click in the chat. */
+export async function addNote(note: string): Promise<Result> {
+    await requireOwner();
+    try {
+        const line = `- ${text(note, 500).replace(/\s+/g, " ")}`;
+        await transaction(async (db) => {
+            const about = (await getSetting(db, "about")) ?? "";
+            if (about.split("\n").includes(line)) return;
+            const next = `${about}\n${line}`.trim();
+            if (next.length > MAX_ABOUT)
+                throw new Error("Your notes are full. Shorten them in Settings first.");
+            await setSetting(db, "about", next);
+        });
+        revalidatePath("/finance");
+        return { ok: true, message: "Saved to your notes." };
+    } catch (e) {
+        return say(e);
+    }
+}
+
+export async function saveChat(chat: SavedChat): Promise<Result & { chat?: ChatSummary }> {
+    await requireOwner();
+    try {
+        const checked = chatInput.safeParse(chat);
+        if (!checked.success || JSON.stringify(checked.data).length > 3_000_000)
+            throw new Error("This chat is too long to save. Start a new one.");
+        return { ok: true, message: "Saved.", chat: await putChat(pool(), checked.data) };
+    } catch (e) {
+        return say(e);
+    }
+}
+
+export async function openChat(id: string): Promise<SavedChat | null> {
+    await requireOwner();
+    return typeof id === "string" && UUID.test(id) ? getChat(pool(), id) : null;
+}
+
+export async function deleteChat(id: string): Promise<Result> {
+    await requireOwner();
+    try {
+        if (typeof id !== "string" || !UUID.test(id)) throw new Error("That chat no longer exists");
+        await pool().query("delete from chats where id = $1", [id]);
+        return { ok: true, message: "Chat deleted." };
     } catch (e) {
         return say(e);
     }

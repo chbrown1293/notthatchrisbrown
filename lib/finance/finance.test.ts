@@ -21,8 +21,11 @@ import {
     TRANSFER,
     UNCATEGORIZED,
 } from "./core.ts";
+import { loanPayoff } from "./loan.ts";
 import { aiConfig, runTool, systemPrompt } from "./chat.ts";
+import { applyLookUp, applySuggestions, lookUpPrompt, suggestPrompt, uncategorizedMerchants } from "./suggest.ts";
 import {
+    addRules,
     countLoginAttempt,
     deleteTag,
     getAccounts,
@@ -536,4 +539,85 @@ test("chat can follow money between accounts, without hidden ones, and gets your
 
     assert.match(systemPrompt("2026-01-31", "CAD", [], [], "Paid every two weeks"), /Paid every two weeks/);
     assert.doesNotMatch(systemPrompt("2026-01-31", "CAD", [], [], ""), /What this person says/);
+});
+
+test("AI tag suggestions: checked, saved as rules, and used for future imports", async () => {
+    const add = async (...rows: ReturnType<typeof tx>[]) => {
+        await applyAccountSet(db, bankSet(rows));
+        await recategorize(db);
+    };
+    await add(
+        tx("s1", "2026-06-01", "-20.00", "SQ *ZORP TACOS VERNON"),
+        tx("s2", "2026-06-02", "-22.00", "SQ *ZORP TACOS VERNON"),
+        tx("s3", "2026-06-03", "-9.00", "QUUX HOLDINGS"),
+        tx("s4", "2026-06-04", "-7.00", "BLARG 12"),
+        tx("s5", "2026-06-05", "-5.00", "NETFLIX BLARG"),
+    );
+    const all = await getTransactions(db);
+    const tags = await getTags(db);
+    const merchants = uncategorizedMerchants(all);
+    assert.deepEqual(
+        merchants.map((m) => [m.merchant, m.count]),
+        [["ZORP TACOS VERNON", 2], ["QUUX HOLDINGS", 1], ["BLARG", 1]],
+    );
+    const { content } = suggestPrompt(merchants, all, await getAccounts(db), tags, [], "");
+    assert.match(content, /"Subscriptions": \["NETFLIX BLARG"\]/, "shows how tags are used");
+
+    const checked = applySuggestions(
+        merchants,
+        [
+            { id: 0, tag: "Eating out", match: "zorp tacos", sure: true, reason: "Tacos" },
+            { id: 1, tag: "Made up tag", match: "QUUX", sure: true, reason: "" },
+            // Would also take Netflix from Subscriptions.
+            { id: 2, tag: "Shopping", match: "BLARG", sure: true, reason: "" },
+        ],
+        tags,
+        all,
+    );
+    assert.deepEqual(
+        checked.map((c) => [c.tag, c.match, c.sure]),
+        [["Eating out", "ZORP TACOS", true], [null, "QUUX HOLDINGS", false], ["Shopping", "BLARG", false]],
+    );
+    // A match that isn't in the description is never used.
+    assert.equal(
+        applySuggestions(merchants, [{ id: 0, tag: "Eating out", match: "PIZZA", sure: true }], tags, all)[0].match,
+        "ZORP TACOS VERNON",
+    );
+
+    // A web search sends the description only, and what it finds is checked the same way.
+    const { system, content: sent } = lookUpPrompt(merchants[0]);
+    assert.equal(sent, 'Statement line: "SQ *ZORP TACOS VERNON"');
+    assert.ok(!system.includes("22.00"));
+    const found = applyLookUp(
+        merchants[0],
+        { what: "A taco truck", tag: "Eating out", match: "ZORP TACOS", sure: true, source: "https://www.zorp.example/menu?x=1" },
+        tags,
+        all,
+    );
+    assert.deepEqual([found.tag, found.reason, found.source], ["Eating out", "A taco truck", "zorp.example"]);
+    const nothing = applyLookUp(merchants[1], { what: "Unclear", tag: "unknown", source: "javascript:x" }, tags, all);
+    assert.deepEqual([nothing.tag, nothing.reason, nothing.source], [null, "Unclear", undefined]);
+
+    assert.equal(await addRules(db, [{ pattern: "ZORP TACOS", category: "Eating out" }]), 2);
+    await add(tx("s6", "2026-07-01", "-30.00", "ZORP TACOS KELOWNA"));
+    const later = (await getTransactions(db)).find((t) => t.description === "ZORP TACOS KELOWNA");
+    assert.equal(later?.category, "Eating out");
+});
+
+test("loan payoff: matches the standard formula, and what paying extra saves", () => {
+    const loan = { balance: 20000, annual_rate: 6, payment: 400, frequency: "monthly" };
+    // n = -ln(1 - balance × rate / payment) / ln(1 + rate)
+    const n = -Math.log(1 - (20000 * 0.005) / 400) / Math.log(1.005);
+    const plain = loanPayoff(loan, "2026-01-15").as_is;
+    assert.equal(plain.payments_left, Math.ceil(n));
+    assert.ok(Math.abs(plain.interest_left - (n * 400 - 20000)) < 2, String(plain.interest_left));
+    assert.equal(plain.paid_off_around, "2030-11");
+
+    const extra = loanPayoff({ ...loan, lump_sum: 5000 }, "2026-01-15");
+    const m = -Math.log(1 - (15000 * 0.005) / 400) / Math.log(1.005);
+    assert.ok(Math.abs(extra.interest_saved! - ((n - m) * 400 - 5000)) < 3);
+    const all = loanPayoff({ ...loan, lump_sum: 21000 }, "2026-01-15");
+    assert.deepEqual([all.with_extra!.payments_left, all.left_over], [0, 1000]);
+    assert.throws(() => loanPayoff({ ...loan, payment: 90 }, "2026-01-15"), /never be paid off/);
+    assert.throws(() => loanPayoff({ ...loan, frequency: "daily" }, "2026-01-15"), /frequency/);
 });

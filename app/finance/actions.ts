@@ -5,6 +5,7 @@ import {
     FIXED_TAGS,
     mapCsv,
     parseCsv,
+    UNCATEGORIZED,
     type CsvMapping,
     type Kind,
 } from "@/lib/finance/core";
@@ -17,10 +18,14 @@ import {
 } from "@/lib/finance/chats";
 import { dashboardInput, type DashboardDraft } from "@/lib/finance/dashboardSchema";
 import {
+    addRules,
     deleteTag,
+    getAccounts,
     getDashboards,
+    getRules,
     getSetting,
     getTags,
+    getTransactions,
     importCsv,
     pool,
     recategorize,
@@ -31,8 +36,20 @@ import {
     transaction,
     withDashboard,
 } from "@/lib/finance/db";
+import { aiConfig } from "@/lib/finance/chat";
 import { parseManual } from "@/lib/finance/investments";
+import { answer, explain } from "@/lib/finance/providers";
 import { connect, sync } from "@/lib/finance/simplefin";
+import {
+    applyLookUp,
+    applySuggestions,
+    lookUpPrompt,
+    lookUpTool,
+    suggestPrompt,
+    suggestTool,
+    uncategorizedMerchants,
+    type Suggestion,
+} from "@/lib/finance/suggest";
 import { today } from "@/lib/finance/today";
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
@@ -303,6 +320,109 @@ export async function changeDashboard(
         });
         revalidatePath("/finance");
         return { ok: true, message: change === "delete" ? "Dashboard deleted." : "Saved." };
+    } catch (e) {
+        return say(e);
+    }
+}
+
+/** Asks the AI about uncategorized transactions. Saves nothing. */
+export async function suggestTags(): Promise<Result & { suggestions?: Suggestion[] }> {
+    await requireOwner();
+    const config = aiConfig();
+    if (typeof config === "string") return { ok: false, message: config };
+    try {
+        const db = pool();
+        const [accounts, all, tags, rules, about] = await Promise.all([
+            getAccounts(db),
+            getTransactions(db),
+            getTags(db),
+            getRules(db),
+            getSetting(db, "about"),
+        ]);
+        const merchants = uncategorizedMerchants(all);
+        if (!merchants.length) return { ok: true, message: "Everything has a tag." };
+        const { system, content } = suggestPrompt(merchants, all, accounts, tags, rules, about ?? "");
+        let found: Suggestion[] | undefined;
+        await answer(config, {
+            system,
+            messages: [{ role: "user", content }],
+            tools: [suggestTool(tags)],
+            signal: AbortSignal.timeout(100_000),
+            onText: () => {},
+            runTool: (_name, args) => {
+                if (!Array.isArray(args.suggestions))
+                    return JSON.stringify({ error: "suggestions must be a list" });
+                found = applySuggestions(merchants, args.suggestions, tags, all);
+                return JSON.stringify({ shown_to_user: true });
+            },
+        });
+        if (!found) return { ok: false, message: "The AI didn't suggest anything. Try again." };
+        return { ok: true, message: "", suggestions: found };
+    } catch (e) {
+        return { ok: false, message: explain(e) };
+    }
+}
+
+/** Searches the web for one uncategorized merchant. Saves nothing. */
+export async function lookUpMerchant(
+    merchant: string,
+): Promise<Result & { suggestion?: Suggestion }> {
+    await requireOwner();
+    const config = aiConfig();
+    if (typeof config === "string") return { ok: false, message: config };
+    try {
+        const db = pool();
+        const [all, tags] = await Promise.all([getTransactions(db), getTags(db)]);
+        // Only a real uncategorized description is ever sent.
+        const m = uncategorizedMerchants(all).find((u) => u.merchant === merchant);
+        if (!m) return { ok: false, message: "That transaction already has a tag." };
+        const { system, content } = lookUpPrompt(m);
+        let found: Suggestion | undefined;
+        await answer(config, {
+            system,
+            messages: [{ role: "user", content }],
+            tools: [lookUpTool(tags)],
+            searches: 2,
+            signal: AbortSignal.timeout(100_000),
+            onText: () => {},
+            runTool: (_name, args) => {
+                found = applyLookUp(m, args, tags, all);
+                return JSON.stringify({ shown_to_user: true });
+            },
+        });
+        return found
+            ? { ok: true, message: "", suggestion: found }
+            : { ok: false, message: "The search didn't turn anything up." };
+    } catch (e) {
+        return { ok: false, message: explain(e, true) };
+    }
+}
+
+/** Saves approved suggestions as rules, so they cover future imports too. */
+export async function applyTags(list: { pattern: string; tag: string }[]): Promise<Result> {
+    await requireOwner();
+    try {
+        if (!Array.isArray(list) || !list.length || list.length > 200)
+            throw new Error("Pick at least one tag");
+        const tagged = await transaction(async (db) => {
+            const tags = await getTags(db);
+            const rules = list.map(({ pattern, tag }) => {
+                const p = text(pattern, 100).toUpperCase();
+                if (p.length < 3) throw new Error("Use at least 3 characters to match on");
+                // An existing tag, or a new name. Two rows can share a new one.
+                const name = tagName(tag);
+                const known = tags.find(sameTag(name));
+                if (known === UNCATEGORIZED) throw new Error("Pick a tag for each ticked row");
+                if (!known) tags.push(name);
+                return { pattern: p, category: known ?? name };
+            });
+            return addRules(db, rules);
+        });
+        revalidatePath("/finance");
+        return {
+            ok: true,
+            message: `Tagged ${tagged} transaction${tagged === 1 ? "" : "s"}. Future ones that match are tagged automatically.`,
+        };
     } catch (e) {
         return say(e);
     }

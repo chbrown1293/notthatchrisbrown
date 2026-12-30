@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaTool } from "@anthropic-ai/sdk/helpers/beta/json-schema";
 import OpenAI from "openai";
 import { toResponseInputItems } from "openai/lib/responses/ResponseInputItems";
-import { ollamaUrl, TOOLS, type AiConfig } from "./chat.ts";
+import { ollamaUrl, TOOLS, type AiConfig, type Tool } from "./chat.ts";
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
@@ -11,6 +11,10 @@ export type Turn = {
     system: string;
     messages: ChatMessage[];
     signal: AbortSignal;
+    /** The chat's tools unless given. */
+    tools?: Tool[];
+    /** Lets the AI search the web, at most this many times. Each search costs about a cent. */
+    searches?: number;
     onText: (text: string) => void;
     /** Runs one lookup and returns its JSON. Validates its own input. */
     runTool: (name: string, args: Record<string, unknown>) => string | Promise<string>;
@@ -46,15 +50,27 @@ async function claude(t: Turn) {
                 betas: ["server-side-fallback-2026-07-01" as const],
                 fallbacks: "default" as const,
             }),
-            tools: TOOLS.map((tool) =>
-                betaTool({
-                    name: tool.name,
-                    description: tool.description,
-                    inputSchema: tool.parameters,
-                    run: (args) =>
-                        t.runTool(tool.name, (args ?? {}) as Record<string, unknown>),
-                }),
-            ),
+            tools: [
+                ...(t.tools ?? TOOLS).map((tool) =>
+                    betaTool({
+                        name: tool.name,
+                        description: tool.description,
+                        inputSchema: tool.parameters,
+                        run: (args) =>
+                            t.runTool(tool.name, (args ?? {}) as Record<string, unknown>),
+                    }),
+                ),
+                ...(t.searches
+                    ? [
+                          {
+                              type: "web_search_20260318" as const,
+                              name: "web_search" as const,
+                              max_uses: t.searches,
+                              allowed_callers: ["direct" as const],
+                          },
+                      ]
+                    : []),
+            ],
         },
         { signal: t.signal },
     );
@@ -81,11 +97,15 @@ async function openai(t: Turn) {
                 // Don't keep the conversation on OpenAI's side; carry reasoning ourselves.
                 store: false,
                 include: ["reasoning.encrypted_content"],
-                tools: TOOLS.map((tool) => ({
-                    type: "function" as const,
-                    ...tool,
-                    strict: false,
-                })),
+                tools: [
+                    ...(t.tools ?? TOOLS).map((tool) => ({
+                        type: "function" as const,
+                        ...tool,
+                        strict: false,
+                    })),
+                    ...(t.searches ? [{ type: "web_search" as const }] : []),
+                ],
+                ...(t.searches && { max_tool_calls: t.searches }),
             },
             { signal: t.signal },
         );
@@ -131,6 +151,7 @@ type OllamaMessage = {
 };
 
 async function ollama(t: Turn) {
+    if (t.searches) throw new ChatError("Searching the web needs Claude or OpenAI.");
     const messages: OllamaMessage[] = [
         { role: "system", content: t.system },
         ...t.messages,
@@ -144,7 +165,7 @@ async function ollama(t: Turn) {
                 messages,
                 stream: true,
                 think: true,
-                tools: TOOLS.map((tool) => ({ type: "function", function: tool })),
+                tools: (t.tools ?? TOOLS).map((tool) => ({ type: "function", function: tool })),
                 // The default context is too small for tool results and gets cut silently.
                 options: { num_ctx: 16384, temperature: 0.2 },
             }),
@@ -195,7 +216,7 @@ export async function answer(config: AiConfig, turn: Omit<Turn, "model">) {
 }
 
 /** Safe to show: provider errors can echo parts of a key, so only the cause is kept. */
-export function explain(e: unknown): string {
+export function explain(e: unknown, searching = false): string {
     if (e instanceof ChatError) return e.message;
     if (e instanceof Anthropic.APIConnectionError || e instanceof OpenAI.APIConnectionError)
         return "Can't reach the AI service. Try again.";
@@ -205,6 +226,8 @@ export function explain(e: unknown): string {
         if (e.status === 404) return "That AI model isn't available. Check AI_MODEL.";
         if (e.status === 429)
             return "The AI service is rate limited or out of credit. Check your billing.";
+        if (e.status === 400 && searching)
+            return "The AI service rejected the search. Check your credit balance, and that web search is turned on for your AI account.";
         if (e.status === 400)
             return "The AI service rejected the request. Check your credit balance and AI_MODEL.";
         return "The AI service had a problem. Try again.";

@@ -12,6 +12,7 @@ import {
     type Transaction,
 } from "./core.ts";
 import { compileChart } from "./chart.ts";
+import { FREQUENCIES } from "./loan.ts";
 import { checkPage } from "./page.ts";
 import { columnsOf, runBlock, type Context } from "./dashboard.ts";
 import { dashboardInput, type DashboardDraft, type SavedDashboard } from "./dashboardSchema.ts";
@@ -105,6 +106,19 @@ export const TOOLS: Tool[] = [
         {},
     ),
     tool("list_accounts", "Bank and card accounts with type, currency and latest balance.", {}),
+    tool(
+        "loan_payoff",
+        "When a loan will be paid off and how much interest is left. Give lump_sum or extra_per_payment to see what paying extra would save. Amounts in dollars.",
+        {
+            balance: { type: "number", description: "What is owed now, as a positive number, from list_accounts" },
+            annual_rate: { type: "number", description: "Percent a year: 9.99 means 9.99%" },
+            payment: { type: "number", description: "The regular payment, from the notes or the repeating payments" },
+            frequency: { type: "string", enum: FREQUENCIES },
+            lump_sum: { type: "number", description: "One extra payment made now" },
+            extra_per_payment: { type: "number", description: "Added to every regular payment" },
+        },
+        ["balance", "annual_rate", "payment", "frequency"],
+    ),
     tool(
         "suggest_note",
         "Offers to remember one lasting fact this person told you about their finances. They choose whether to save it, and you get saved notes in every chat.",
@@ -341,6 +355,8 @@ export function systemPrompt(
 
 Rules:
 - Get every figure from a tool. Never estimate, and never add up transaction rows yourself: call summarize.
+- For loan interest, payoff dates or paying extra, call loan_payoff. The rate and terms are usually in this person's notes, the balance in list_accounts, and the payment in the repeating payments. If the notes give the original term, check the payoff date fits it.
+- Before saying something is missing or asking for it, check the notes and the repeating payments at the end of these instructions.
 - State the date range you used. If the data doesn't cover the question, say so.
 - "Spending" is net of refunds. "${INCOME}" counts only income. Transfers and credit card payments are excluded from both.
 - "net" is not savings: it splits into kept_in_cash (what stayed in bank accounts) and debt_paid_down (negative means borrowed). Say which you mean.

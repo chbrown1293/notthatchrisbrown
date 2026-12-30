@@ -13,7 +13,7 @@ export type Turn = {
     signal: AbortSignal;
     onText: (text: string) => void;
     /** Runs one lookup and returns its JSON. Validates its own input. */
-    runTool: (name: string, args: Record<string, unknown>) => string;
+    runTool: (name: string, args: Record<string, unknown>) => string | Promise<string>;
 };
 
 const MAX_ROUNDS = 8;
@@ -100,11 +100,13 @@ async function openai(t: Turn) {
         if (!calls.length) return;
         input.push(
             ...toResponseInputItems(response.output),
-            ...calls.map((call) => ({
-                type: "function_call_output" as const,
-                call_id: call.call_id,
-                output: runJson(t, call.name, call.arguments),
-            })),
+            ...(await Promise.all(
+                calls.map(async (call) => ({
+                    type: "function_call_output" as const,
+                    call_id: call.call_id,
+                    output: await runJson(t, call.name, call.arguments),
+                })),
+            )),
         );
     }
     throw tooMany();
@@ -176,11 +178,13 @@ async function ollama(t: Turn) {
         if (!calls.length) return;
         messages.push(
             { ...reply, tool_calls: calls },
-            ...calls.map(({ function: f }) => ({
-                role: "tool",
-                tool_name: f.name,
-                content: t.runTool(f.name, f.arguments ?? {}),
-            })),
+            ...(await Promise.all(
+                calls.map(async ({ function: f }) => ({
+                    role: "tool",
+                    tool_name: f.name,
+                    content: await t.runTool(f.name, f.arguments ?? {}),
+                })),
+            )),
         );
     }
     throw tooMany();

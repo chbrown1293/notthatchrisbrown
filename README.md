@@ -46,6 +46,24 @@ Only the email and password you configure can open it. Bank data comes from [Sim
 
 Keep a copy of `FINANCE_ENCRYPTION_KEY`, and use the same one locally and on Vercel. If it is lost, connect SimpleFIN again with a new token. Changing the password signs out every device.
 
+### Investments
+
+Read-only, through [SnapTrade Personal](https://dashboard.snaptrade.com) (free). Nothing it returns is stored.
+
+1. Turn on two-factor authentication in SnapTrade, and connect your brokerage as **read-only**.
+2. Create a Personal API key, and set `SNAPTRADE_CLIENT_ID` and `SNAPTRADE_CONSUMER_KEY` in `.env.local` and on Vercel (Production only). Never prefix them with `NEXT_PUBLIC_`.
+3. For the "Value over time" chart, turn on the balance history add-on (free, beta).
+
+Only `lib/finance/snaptrade.ts` uses the SDK, and it exposes eight read calls. A test fails if that changes. If the key may have leaked, replace it in SnapTrade.
+
+| Problem | Try |
+|---|---|
+| "SnapTrade refused access" | Check both variables, then restart or redeploy |
+| "Disconnected" or old figures | Reconnect the brokerage in SnapTrade |
+| No live price for the typed-in holding | Check the ticker (Toronto ends in `.TO`), or type a price |
+
+Past prices for the typed-in holding come from Yahoo Finance (free, unofficial). Only the ticker is sent; if it stops working, that holding drops out of "Value over time" and the page says so.
+
 ### AI chat
 
 `AI_PROVIDER` picks who answers; `AI_MODEL` optionally picks the model. Redeploy after changing them on Vercel.

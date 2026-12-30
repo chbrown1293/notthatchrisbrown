@@ -24,6 +24,7 @@
     "pg": "^8.23.1",
     "react": "19.2.3",
     "react-dom": "19.2.3",
+    "snaptrade-typescript-sdk": "13.5.13",
     "vega": "^6.4.6",
     "vega-interpreter": "^2.3.6",
     "vega-lite": "^6.5.0",

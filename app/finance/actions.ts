@@ -23,7 +23,9 @@ import {
     transaction,
     withDashboard,
 } from "@/lib/finance/db";
+import { parseManual } from "@/lib/finance/investments";
 import { connect, sync } from "@/lib/finance/simplefin";
+import { today } from "@/lib/finance/today";
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 
@@ -171,6 +173,25 @@ export async function saveAbout(about: string): Promise<Result> {
         await setSetting(pool(), "about", about.trim());
         revalidatePath("/finance");
         return { ok: true, message: "Saved. The chat will use it from your next question." };
+    } catch (e) {
+        return say(e);
+    }
+}
+
+/** The one holding at a brokerage SnapTrade can't connect. Null removes it. */
+export async function saveManualHolding(
+    input: Record<string, unknown> | null,
+): Promise<Result> {
+    await requireOwner();
+    try {
+        const db = pool();
+        if (input === null) {
+            await db.query("delete from settings where key = 'manual_holding'");
+            return { ok: true, message: "Removed." };
+        }
+        const holding = parseManual({ ...input, priceDate: today() });
+        await setSetting(db, "manual_holding", JSON.stringify(holding));
+        return { ok: true, message: "Saved." };
     } catch (e) {
         return say(e);
     }

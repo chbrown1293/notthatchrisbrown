@@ -9,6 +9,8 @@ import {
 } from "@/lib/finance/chat";
 import { dashboardInput } from "@/lib/finance/dashboardSchema";
 import { getAccounts, getDashboards, getSetting, getTags, getTransactions, pool } from "@/lib/finance/db";
+import { forChat } from "@/lib/finance/investments";
+import { currentInvestments } from "@/lib/finance/loadInvestments";
 import { answer, explain, type ChatMessage } from "@/lib/finance/providers";
 import { today } from "@/lib/finance/today";
 
@@ -57,6 +59,17 @@ export async function POST(request: Request) {
         preview: dashboardInput.safeParse(body.preview).data ?? null,
     };
 
+    // Asked for at most once per question.
+    let investments: Promise<string> | undefined;
+    const getInvestments = async () => {
+        try {
+            const { data } = await currentInvestments();
+            return JSON.stringify(data ? forChat(data) : { error: "No investments are set up" });
+        } catch {
+            return JSON.stringify({ error: "Investments couldn't be loaded" });
+        }
+    };
+
     const encoder = new TextEncoder();
     const abort = new AbortController();
     const stream = new ReadableStream({
@@ -73,6 +86,7 @@ export async function POST(request: Request) {
                     onText: (text) => send({ type: "text", text }),
                     runTool: (name, args) => {
                         send({ type: "tool", name, args });
+                        if (name === "investments") return (investments ??= getInvestments());
                         if (name === "get_dashboard")
                             return JSON.stringify(getDashboardTool(args.id, dashboards));
                         if (name === "preview_dashboard") {

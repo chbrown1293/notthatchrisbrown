@@ -19,17 +19,19 @@ import type { AiConfig } from "@/lib/finance/chat";
 import type { SyncStatus } from "@/lib/finance/simplefin";
 import { LogOut, RefreshCw, X } from "lucide-react";
 import { signOut } from "next-auth/react";
-import { useMemo, useState, useSyncExternalStore, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 import type { DashboardDraft, SavedDashboard } from "@/lib/finance/dashboardSchema";
 import { Chat } from "./Chat";
 import { MonthlyChart, RankedBars } from "./Charts";
 import { Dashboards } from "./Dashboards";
+import { Investments } from "./Investments";
+import { LocalTime } from "./LocalTime";
 import { MoneyFlow } from "./MoneyFlow";
 import { Settings } from "./Settings";
 import { Transactions } from "./Transactions";
 import { card, field, quiet } from "./ui";
 
-const TABS = ["Overview", "Dashboards", "Chat", "Settings"] as const;
+const TABS = ["Overview", "Investments", "Dashboards", "Chat", "Settings"] as const;
 
 function presets(today: string) {
     const month = today.slice(0, 7);
@@ -42,22 +44,6 @@ function presets(today: string) {
         "Last 12 months": { from: addDays(today, -364), to: today },
         "All time": { from: undefined, to: undefined },
     } as Record<string, { from?: string; to?: string }>;
-}
-
-const never = () => () => {};
-
-/** Written by the browser, in its own time zone: the server's zone data can be out of date. */
-function LocalTime({ at }: { at: string }) {
-    const shown = useSyncExternalStore(
-        never,
-        () =>
-            new Date(at).toLocaleString("en-CA", {
-                dateStyle: "medium",
-                timeStyle: "short",
-            }),
-        () => "…",
-    );
-    return <time dateTime={at}>{shown}</time>;
 }
 
 export function Dashboard({
@@ -87,6 +73,8 @@ export function Dashboard({
     const [tab, setTab] = useState<(typeof TABS)[number]>(
         accounts.length ? "Overview" : "Settings",
     );
+    // Loaded on the first visit, then kept, so switching tabs doesn't ask SnapTrade again.
+    const [investing, setInvesting] = useState(false);
     const [filter, setFilter] = useState<Filter>(ranges["This month"]);
     const visible = accounts.filter((a) => !a.hidden);
     const currencies = useMemo(
@@ -228,7 +216,10 @@ export function Dashboard({
                         key={t}
                         aria-current={tab === t ? "page" : undefined}
                         className={`${quiet} ${tab === t ? "bg-white/15 font-bold" : ""}`}
-                        onClick={() => setTab(t)}
+                        onClick={() => {
+                            setTab(t);
+                            if (t === "Investments") setInvesting(true);
+                        }}
                     >
                         {t}
                     </button>
@@ -258,6 +249,12 @@ export function Dashboard({
                     }}
                 />
             </div>
+
+            {investing && (
+                <div hidden={tab !== "Investments"}>
+                    <Investments />
+                </div>
+            )}
 
             {tab === "Dashboards" && (
                 <Dashboards

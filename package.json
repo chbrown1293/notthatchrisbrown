@@ -3,7 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "vendor": "mkdir -p public/vendor && cp node_modules/vega/build/vega.min.js node_modules/vega-lite/build/vega-lite.min.js public/vendor/",
+    "predev": "npm run vendor",
     "dev": "next dev -H localhost",
+    "prebuild": "npm run vendor",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",

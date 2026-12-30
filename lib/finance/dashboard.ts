@@ -476,10 +476,19 @@ export function fillText(text: string, data: SummaryData | undefined, row: Row, 
 }
 
 /** Works a block out completely, so mistakes surface before anything is shown or saved. */
-export function runBlock(block: Block, ctx: Context) {
+export function runBlock(
+    block: Block,
+    ctx: Context,
+): { rows: Row[]; text?: string; sources?: Record<string, Row[]> } {
     if (block.type === "money_flow") {
         resolvePeriod(block.period, ctx);
         return { rows: [] as Row[] };
+    }
+    if (block.type === "html") {
+        const sources = Object.fromEntries(block.sources.map((s) => [s.name, runData(s.data, ctx)]));
+        if (Object.keys(sources).length < block.sources.length)
+            throw new Error("Every source needs its own name");
+        return { rows: [] as Row[], sources };
     }
     const single = block.type === "text" || block.type === "number" || block.type === "goal";
     if (single && block.data?.group_by?.length)

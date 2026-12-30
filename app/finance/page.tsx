@@ -20,13 +20,14 @@ export default async function FinancePage() {
     if (!(await signedInAsOwner())) return <SignIn />;
 
     const db = pool();
-    const [accounts, transactions, rules, access, status, tags] = await Promise.all([
+    const [accounts, transactions, rules, access, status, tags, about] = await Promise.all([
         getAccounts(db),
         getTransactions(db),
         getRules(db),
         getSetting(db, "simplefin_access"),
         getSetting(db, "sync_status"),
         getTags(db),
+        getSetting(db, "about"),
     ]);
     return (
         <Dashboard
@@ -34,6 +35,7 @@ export default async function FinancePage() {
             transactions={transactions}
             rules={rules}
             tags={tags}
+            about={about ?? ""}
             connected={access !== null}
             syncStatus={status ? (JSON.parse(status) as SyncStatus) : null}
             today={today()}

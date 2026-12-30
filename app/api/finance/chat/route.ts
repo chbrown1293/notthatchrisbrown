@@ -1,6 +1,6 @@
 import { signedInAsOwner } from "@/lib/auth";
 import { aiConfig, runTool, systemPrompt } from "@/lib/finance/chat";
-import { getAccounts, getTags, getTransactions, pool } from "@/lib/finance/db";
+import { getAccounts, getSetting, getTags, getTransactions, pool } from "@/lib/finance/db";
 import { answer, explain, type ChatMessage } from "@/lib/finance/providers";
 import { today } from "@/lib/finance/today";
 
@@ -34,10 +34,11 @@ export async function POST(request: Request) {
         return new Response("Bad request", { status: 400 });
 
     const db = pool();
-    const [accounts, everything, tags] = await Promise.all([
+    const [accounts, everything, tags, about] = await Promise.all([
         getAccounts(db),
         getTransactions(db),
         getTags(db),
+        getSetting(db, "about"),
     ]);
     const currency = body.currency === "USD" ? "USD" : "CAD";
 
@@ -51,7 +52,7 @@ export async function POST(request: Request) {
             };
             try {
                 await answer(config, {
-                    system: systemPrompt(today(), currency, everything, tags),
+                    system: systemPrompt(today(), currency, everything, tags, about ?? ""),
                     messages,
                     signal: abort.signal,
                     onText: (text) => send({ type: "text", text }),

@@ -15,6 +15,7 @@ import {
     pool,
     recategorize,
     renameTag,
+    setSetting,
     tagTransaction,
     transaction,
 } from "@/lib/finance/db";
@@ -152,6 +153,20 @@ export async function importCsvText(
             errors.length && `${errors.length} unreadable`,
         ].filter(Boolean);
         return { ok: true, message: notes.join(", ") + "." };
+    } catch (e) {
+        return say(e);
+    }
+}
+
+/** Background the AI chat gets with every question. Empty clears it. */
+export async function saveAbout(about: string): Promise<Result> {
+    await requireOwner();
+    try {
+        if (typeof about !== "string" || about.length > 2000)
+            throw new Error("Keep it under 2,000 characters");
+        await setSetting(pool(), "about", about.trim());
+        revalidatePath("/finance");
+        return { ok: true, message: "Saved. The chat will use it from your next question." };
     } catch (e) {
         return say(e);
     }

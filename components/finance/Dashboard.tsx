@@ -63,6 +63,7 @@ export function Dashboard({
     transactions,
     rules,
     tags,
+    about,
     connected,
     syncStatus,
     today,
@@ -72,6 +73,7 @@ export function Dashboard({
     transactions: Transaction[];
     rules: Rule[];
     tags: string[];
+    about: string;
     connected: boolean;
     syncStatus: SyncStatus | null;
     today: string;
@@ -223,6 +225,7 @@ export function Dashboard({
                     accounts={accounts}
                     rules={rules}
                     tags={tags}
+                    about={about}
                     connected={connected}
                 />
             )}

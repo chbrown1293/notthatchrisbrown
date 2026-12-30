@@ -6,6 +6,7 @@ import {
     createAccount,
     deleteRule,
     importCsvText,
+    saveAbout,
     updateAccount,
 } from "@/app/finance/actions";
 import {
@@ -28,11 +29,13 @@ export function Settings({
     accounts,
     rules,
     tags,
+    about,
     connected,
 }: {
     accounts: Account[];
     rules: Rule[];
     tags: string[];
+    about: string;
     connected: boolean;
 }) {
     const [note, setNote] = useState<{ ok: boolean; message: string } | null>(null);
@@ -46,12 +49,49 @@ export function Settings({
                     {note.message}
                 </p>
             )}
+            <About about={about} say={setNote} />
             <Connect connected={connected} say={setNote} />
             <Accounts accounts={accounts} say={setNote} />
             <Import accounts={accounts} say={setNote} />
             <Tags tags={tags} say={setNote} />
             <Rules rules={rules} say={setNote} />
         </div>
+    );
+}
+
+function About({ about, say }: { about: string; say: Say }) {
+    const [text, setText] = useState(about);
+    const [busy, start] = useTransition();
+    return (
+        <section className={card}>
+            <h2 className="mb-1 font-bold">About my finances</h2>
+            <p id="about-help" className="mb-3 text-sm text-slate-400">
+                The AI chat gets this with every question. Say how your money moves, what
+                you&apos;re saving for, and anything it could misread. Leave out passwords and
+                full account numbers.
+            </p>
+            <form
+                className="space-y-3"
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    start(async () => say(await saveAbout(text)));
+                }}
+            >
+                <textarea
+                    aria-label="About my finances"
+                    aria-describedby="about-help"
+                    className={`${field} block w-full`}
+                    rows={6}
+                    maxLength={2000}
+                    placeholder="I'm paid every two weeks into one account, then move money to another to pay my cards…"
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                />
+                <button className={button} disabled={busy || text.trim() === about}>
+                    Save
+                </button>
+            </form>
+        </section>
     );
 }
 

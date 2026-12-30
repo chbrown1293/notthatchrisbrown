@@ -21,7 +21,7 @@ import {
     TRANSFER,
     UNCATEGORIZED,
 } from "./core.ts";
-import { aiConfig, runTool } from "./chat.ts";
+import { aiConfig, runTool, systemPrompt } from "./chat.ts";
 import {
     countLoginAttempt,
     deleteTag,
@@ -506,4 +506,34 @@ test("chat lookups give exact totals, leave out hidden accounts and reject bad i
     assert.match(run({ from: "January" }).error!, /YYYY-MM-DD/);
     assert.match(run({ category: "Nope" }).error!, /category/);
     assert.match(run({ account: "zzz" }).error!, /No CAD account/);
+});
+
+test("chat can follow money between accounts, without hidden ones, and gets your notes", () => {
+    const account = (id: string, kind: "bank" | "credit", hidden = false) => ({
+        id, name: id, institution: "", kind, currency: "CAD",
+        balanceCents: null, balanceDate: null, source: "csv" as const, hidden, csvMapping: null,
+    });
+    const t = (id: number, accountId: string, amountCents: number, category: string) => ({
+        id, accountId, date: "2026-01-02", amountCents, description: "X", category,
+    });
+    const run = (args: Record<string, unknown>) =>
+        runTool(
+            "money_flow",
+            args,
+            [account("rbc", "bank"), account("amex", "credit"), account("secret", "bank", true)],
+            [
+                t(1, "rbc", 10000, INCOME), t(2, "rbc", -2500, TRANSFER),
+                t(3, "amex", 2500, TRANSFER), t(4, "secret", 99900, INCOME),
+            ],
+            "CAD",
+            [],
+        ) as { flows: { from: string; to: string; amount: string }[]; error?: string };
+    const { flows } = run({ from: "2026-01-01", to: "2026-01-31" });
+    assert.ok(flows.some((f) => f.from === "rbc" && f.to === "amex" && f.amount === "25.00"));
+    assert.ok(flows.some((f) => f.from === INCOME && f.amount === "100.00"));
+    assert.doesNotMatch(JSON.stringify(flows), /secret|999/);
+    assert.match(run({ from: "soon" }).error!, /YYYY-MM-DD/);
+
+    assert.match(systemPrompt("2026-01-31", "CAD", [], [], "Paid every two weeks"), /Paid every two weeks/);
+    assert.doesNotMatch(systemPrompt("2026-01-31", "CAD", [], [], ""), /What this person says/);
 });

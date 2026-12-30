@@ -335,9 +335,10 @@ test("money moved between your own accounts isn't income or spending", async () 
         net: 356018 - 53233,
     });
     // Left over = cash kept + debt paid down.
-    const { cash, debtPaid } = splitNet(await getTransactions(db), await getAccounts(db));
+    const { cash, debtPaid, cardsPaid } = splitNet(await getTransactions(db), await getAccounts(db));
     assert.equal(cash, 356018 - 300000 - 7500 - 38233 + 300000 - 8000 - 7500);
     assert.equal(debtPaid, 8000);
+    assert.equal(cardsPaid, 0);
     // Interest on your own credit line is a cost, not a transfer.
     await importCsv(db, "TD", mapping, [row("2026-12-02", "RBC LOAN PYMT LOAN", -1390)]);
     await importCsv(db, "LOC", mapping, [row("2026-12-01", "INTEREST PAYMENT", 1390)]);
@@ -631,4 +632,29 @@ test("loan payoff: matches the standard formula, and what paying extra saves", (
     assert.throws(() => loanPayoff({ ...loan, lump_sum: 1, extra_date: "2040-01-01" }, "2026-01-15"), /already paid off/);
     assert.throws(() => loanPayoff({ ...loan, payment: 90 }, "2026-01-15"), /never be paid off/);
     assert.throws(() => loanPayoff({ ...loan, frequency: "daily" }, "2026-01-15"), /frequency/);
+});
+
+test("paying a shopping card isn't paying down debt", () => {
+    const account = (id: string, name: string, kind: "bank" | "credit") => ({
+        id, name, kind, institution: "", currency: "CAD", hidden: false,
+        balanceCents: 0, balanceDate: null, source: "csv" as const, csvMapping: null,
+    });
+    const accounts = [account("b", "Chequing", "bank"), account("v", "Visa", "credit"), account("l", "Credit Line", "credit")];
+    let id = 1;
+    const t = (accountId: string, date: string, amountCents: number, category: string) =>
+        ({ id: id++, accountId, date, amountCents, category, description: category });
+    const all = [
+        t("b", "2026-12-01", 500000, INCOME),
+        t("v", "2026-12-02", -80000, "Groceries"),
+        t("b", "2026-12-10", -100000, TRANSFER), t("v", "2026-12-11", 100000, TRANSFER),
+        // Leaves the bank in December, reaches the credit line in January.
+        t("b", "2026-12-31", -60000, TRANSFER), t("l", "2027-01-02", 60000, TRANSFER),
+        t("l", "2026-12-05", -25000, TRANSFER), t("b", "2026-12-05", 25000, TRANSFER),
+    ];
+    const december = all.filter((x) => x.date < "2027");
+    const split = splitNet(december, accounts, all);
+    assert.deepEqual(split, { cash: 365000, debtPaid: 35000, cardsPaid: 20000 });
+    assert.equal(split.cash + split.debtPaid + split.cardsPaid, totals(december).net);
+    const answer = runTool("summarize", { from: "2026-12-01", to: "2026-12-31" }, accounts, all, "CAD", []);
+    assert.match(JSON.stringify(answer), /"new_purchases":"800.00","payments_received":"1000.00"/);
 });

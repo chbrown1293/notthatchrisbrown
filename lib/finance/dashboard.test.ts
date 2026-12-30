@@ -86,9 +86,10 @@ test("sums follow the main page's rules and pick up new transactions", () => {
             { name: "all_in", measure: "money_in", filters: { accounts: ["visa"] } },
             { name: "cash", measure: "kept_in_cash" },
             { name: "debt", measure: "debt_paid_down" },
+            { name: "cards", measure: "cards_paid_down" },
         ],
     });
-    assert.deepEqual(flows, [{ paid: 500, all_in: 505, cash: 1500, debt: 405 }]);
+    assert.deepEqual(flows, [{ paid: 500, all_in: 505, cash: 1500, debt: 0, cards: 405 }]);
 });
 
 test("grouping: empty months are zero, small tags fold into Other, running totals and shares", () => {

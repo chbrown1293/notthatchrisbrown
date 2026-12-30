@@ -194,7 +194,7 @@ export function calculate(formula: string, names: Record<string, number | null>)
 
 type Value = SummaryData["values"][number];
 
-function measure(v: Value, rows: Transaction[], accounts: Account[]): number | null {
+function measure(v: Value, rows: Transaction[], accounts: Account[], all: Transaction[]): number | null {
     const sizes = () => rows.map((t) => Math.abs(t.amountCents));
     const add = (list: number[]) => list.reduce((s, n) => s + n, 0);
     switch (v.measure) {
@@ -209,9 +209,11 @@ function measure(v: Value, rows: Transaction[], accounts: Account[]): number | n
         case "money_out":
             return add(rows.map((t) => Math.max(-t.amountCents, 0))) / 100;
         case "kept_in_cash":
-            return splitNet(rows, accounts).cash / 100;
+            return splitNet(rows, accounts, all).cash / 100;
         case "debt_paid_down":
-            return splitNet(rows, accounts).debtPaid / 100;
+            return splitNet(rows, accounts, all).debtPaid / 100;
+        case "cards_paid_down":
+            return splitNet(rows, accounts, all).cardsPaid / 100;
         default:
             return totals(rows)[v.measure] / 100;
     }
@@ -234,7 +236,7 @@ function summarize(d: SummaryData, ctx: Context): Row[] {
     const window = resolvePeriod(d.period, ctx);
 
     const picked = d.values.map((v) => {
-        const whole = v.measure === "kept_in_cash" || v.measure === "debt_paid_down";
+        const whole = ["kept_in_cash", "debt_paid_down", "cards_paid_down"].includes(v.measure);
         if (whole && (v.filters || groups.some((g) => !DATE_UNITS.includes(g))))
             throw new Error(`${v.measure} only works for everything: no filters or tag, merchant or account groups`);
         if (v.previous && unit) throw new Error('"previous" can\'t be combined with a date group');
@@ -275,7 +277,7 @@ function summarize(d: SummaryData, ctx: Context): Row[] {
         }
         const keep = new Set(
             [...each]
-                .map(([k, rows]) => [k, measure(d.values[0], rows, accounts) ?? 0] as const)
+                .map(([k, rows]) => [k, measure(d.values[0], rows, accounts, transactions) ?? 0] as const)
                 .sort((a, b) => b[1] - a[1])
                 .slice(0, d.top.count)
                 .map(([k]) => k),
@@ -323,7 +325,7 @@ function summarize(d: SummaryData, ctx: Context): Row[] {
             const key: string[] = JSON.parse(k);
             const row: Row = {};
             groups.forEach((g, i) => (row[g] = g === unit ? stamp(key[i]) : key[i]));
-            d.values.forEach((v, i) => (row[v.name] = measure(v, lists[i], accounts)));
+            d.values.forEach((v, i) => (row[v.name] = measure(v, lists[i], accounts, transactions)));
             return row;
         })
         .sort((a, b) => {

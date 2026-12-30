@@ -69,9 +69,10 @@ const summary = z.strictObject({
                         "money_out",
                         "kept_in_cash",
                         "debt_paid_down",
+                        "cards_paid_down",
                     ])
                     .describe(
-                        "money_in and money_out include transfers, so use them with an account filter for card payments or borrowing. The rest leave transfers out. count, average and largest include income, so add direction out for purchases. kept_in_cash and debt_paid_down take no filters",
+                        "money_in and money_out include transfers, so use them with an account filter for card payments or borrowing. The rest leave transfers out. count, average and largest include income, so add direction out for purchases. net = kept_in_cash + debt_paid_down (credit lines and loans; negative is borrowing) + cards_paid_down (card payments beyond new purchases; negative means more was charged than paid). Those three take no filters",
                     ),
                 filters: filters.optional(),
                 previous: z

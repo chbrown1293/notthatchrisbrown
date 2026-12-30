@@ -14,18 +14,28 @@ import {
     parseCents,
     parseCsv,
     parseDate,
+    splitNet,
     totals,
     TRANSFER,
     UNCATEGORIZED,
 } from "./core.ts";
+import { aiConfig, runTool } from "./chat.ts";
 import {
+    countLoginAttempt,
     getAccounts,
     getTransactions,
     importCsv,
     recategorize,
     setSetting,
 } from "./db.ts";
-import { decrypt, encrypt, isOwner, secretMatches } from "./secrets.ts";
+import {
+    decrypt,
+    encrypt,
+    hashPassword,
+    isOwner,
+    passwordMatches,
+    secretMatches,
+} from "./secrets.ts";
 import { applyAccountSet, checkUrl, claimSync } from "./simplefin.ts";
 
 process.env.FINANCE_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
@@ -233,6 +243,49 @@ test("a new rule updates old rows except hand-set ones", async () => {
     );
 });
 
+test("money moved between your own accounts isn't income or spending", async () => {
+    await db.query(`insert into accounts (id, name, kind, currency, source) values
+        ('TD', 'Chequing', 'bank', 'CAD', 'csv'), ('RBC', 'Day to Day', 'bank', 'CAD', 'csv'),
+        ('LOC', 'Credit Line', 'credit', 'CAD', 'csv')`);
+    const row = (date: string, description: string, amountCents: number) => ({
+        date,
+        description,
+        amountCents,
+    });
+    await importCsv(db, "TD", mapping, [
+        row("2026-11-12", "Employer PAY", 356018),
+        row("2026-11-12", "SEND E-TFR ***67E", -300000),
+        row("2026-11-13", "SEND E-TFR ***K5j", -7500), // to someone else
+        row("2026-11-12", "LN PYMT *1", -38233),
+    ]);
+    await importCsv(db, "RBC", mapping, [
+        row("2026-11-13", "e-Transfer - Autodeposit ME", 300000),
+        row("2026-11-14", "Online Banking loan payment - 1", -8000),
+        row("2026-11-30", "e-Transfer sent friend", -7500),
+    ]);
+    await importCsv(db, "LOC", mapping, [
+        row("2026-11-14", "WWW PMT 1", 8000),
+        row("2026-11-20", "PAYMENT", 9000), // other side not seen
+    ]);
+    assert.deepEqual(totals(await getTransactions(db)), {
+        income: 356018,
+        spending: 7500 + 38233 + 7500,
+        net: 356018 - 53233,
+    });
+    // Left over = cash kept + debt paid down.
+    const { cash, debtPaid } = splitNet(await getTransactions(db), await getAccounts(db));
+    assert.equal(cash, 356018 - 300000 - 7500 - 38233 + 300000 - 8000 - 7500);
+    assert.equal(debtPaid, 8000);
+    // Interest on your own credit line is a cost, not a transfer.
+    await importCsv(db, "TD", mapping, [row("2026-12-02", "RBC LOAN PYMT LOAN", -1390)]);
+    await importCsv(db, "LOC", mapping, [row("2026-12-01", "INTEREST PAYMENT", 1390)]);
+    assert.equal(totals(await getTransactions(db)).spending, 53233 + 1390);
+    // Your own rule beats matching.
+    await db.query("insert into category_rules values ('AUTODEPOSIT ME', 'Income')");
+    await recategorize(db);
+    assert.equal(totals(await getTransactions(db)).income, 656018);
+});
+
 test("sync cooldown", async () => {
     assert.equal(await claimSync(db), true);
     assert.equal(await claimSync(db), false);
@@ -266,16 +319,71 @@ test("encryption round trip, and tampering is detected", () => {
 
 test("owner and cron checks fail closed", () => {
     delete process.env.FINANCE_OWNER_EMAIL;
-    assert.equal(isOwner("", true), false);
-    assert.equal(isOwner(undefined, true), false);
+    assert.equal(isOwner(""), false);
+    assert.equal(isOwner(undefined), false);
     process.env.FINANCE_OWNER_EMAIL = "Me@Example.com";
-    assert.equal(isOwner("me@example.com", true), true);
-    assert.equal(isOwner("me@example.com", false), false);
-    assert.equal(isOwner("me@example.com", undefined), false);
-    assert.equal(isOwner("you@example.com", true), false);
-    assert.equal(isOwner(null, true), false);
+    assert.equal(isOwner("me@example.com"), true);
+    assert.equal(isOwner("you@example.com"), false);
+    assert.equal(isOwner(null), false);
     assert.equal(secretMatches(null, undefined), false);
     assert.equal(secretMatches("", ""), false);
     assert.equal(secretMatches("a", "b"), false);
     assert.equal(secretMatches("a", "a"), true);
+});
+
+test("password check", async () => {
+    const hash = await hashPassword("correct horse battery");
+    assert.notEqual(hash, await hashPassword("correct horse battery"));
+    assert.equal(await passwordMatches("correct horse battery", hash), true);
+    assert.equal(await passwordMatches("wrong", hash), false);
+    for (const bad of [undefined, "", ".", "abc", "abc.def"])
+        assert.equal(await passwordMatches("", bad), false);
+    assert.equal(await passwordMatches(undefined, hash), false);
+});
+
+test("login attempts are counted per address and expire", async () => {
+    assert.equal(await countLoginAttempt(db, "1.1.1.1"), 1);
+    assert.equal(await countLoginAttempt(db, "1.1.1.1"), 2);
+    assert.equal(await countLoginAttempt(db, "2.2.2.2"), 1);
+    await db.query("update settings set updated_at = now() - interval '16 minutes'");
+    assert.equal(await countLoginAttempt(db, "1.1.1.1"), 1);
+});
+
+test("AI provider is chosen by env vars", () => {
+    const set = (env: Record<string, string>) => {
+        for (const k of ["AI_PROVIDER", "AI_MODEL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "VERCEL"])
+            delete process.env[k];
+        Object.assign(process.env, env);
+        return aiConfig();
+    };
+    assert.match(set({}) as string, /AI_PROVIDER/);
+    assert.match(set({ AI_PROVIDER: "claude" }) as string, /ANTHROPIC_API_KEY/);
+    assert.match(set({ AI_PROVIDER: "ollama", VERCEL: "1" }) as string, /own computer/);
+    assert.deepEqual(set({ AI_PROVIDER: "claude", ANTHROPIC_API_KEY: "x" }), {
+        provider: "claude",
+        model: "claude-opus-5-6",
+    });
+    assert.deepEqual(set({ AI_PROVIDER: "openai", OPENAI_API_KEY: "x", AI_MODEL: "m" }), {
+        provider: "openai",
+        model: "m",
+    });
+});
+
+test("chat lookups give exact totals, leave out hidden accounts and reject bad input", () => {
+    const account = (id: string, hidden: boolean) => ({
+        id, name: id, institution: "", kind: "bank" as const, currency: "CAD",
+        balanceCents: null, balanceDate: null, source: "csv" as const, hidden, csvMapping: null,
+    });
+    const t = (accountId: string, amountCents: number) => ({
+        id: 1, accountId, date: "2026-01-01", amountCents, description: "X", category: "Travel",
+    });
+    const run = (args: Record<string, unknown>) =>
+        runTool("summarize", args, [account("a", false), account("h", true)], [t("a", -1010), t("a", -20), t("h", -5000)], "CAD") as {
+            totals: { spending: string };
+            error?: string;
+        };
+    assert.equal(run({ group_by: "none" }).totals.spending, "10.30");
+    assert.match(run({ from: "January" }).error!, /YYYY-MM-DD/);
+    assert.match(run({ category: "Nope" }).error!, /category/);
+    assert.match(run({ account: "zzz" }).error!, /No CAD account/);
 });

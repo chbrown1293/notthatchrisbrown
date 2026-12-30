@@ -1,7 +1,7 @@
 import { Dashboard } from "@/components/finance/Dashboard";
 import { SignIn } from "@/components/finance/SignIn";
 import { signedInAsOwner } from "@/lib/auth";
-import { ollamaUrl } from "@/lib/finance/chat";
+import { aiConfig } from "@/lib/finance/chat";
 import {
     getAccounts,
     getRules,
@@ -15,13 +15,8 @@ import { today } from "@/lib/finance/today";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
-export default async function FinancePage({
-    searchParams,
-}: {
-    searchParams: Promise<{ error?: string | string[] }>;
-}) {
-    if (!(await signedInAsOwner()))
-        return <SignIn failed={!!(await searchParams).error} />;
+export default async function FinancePage() {
+    if (!(await signedInAsOwner())) return <SignIn />;
 
     const db = pool();
     const [accounts, transactions, rules, access, status] = await Promise.all([
@@ -39,7 +34,7 @@ export default async function FinancePage({
             connected={access !== null}
             syncStatus={status ? (JSON.parse(status) as SyncStatus) : null}
             today={today()}
-            chatEnabled={ollamaUrl() !== null}
+            ai={aiConfig()}
         />
     );
 }

@@ -9,12 +9,14 @@ import {
     groupTotals,
     merchantOf,
     monthRange,
+    splitNet,
     totals,
     type Account,
     type Filter,
     type Rule,
     type Transaction,
 } from "@/lib/finance/core";
+import type { AiConfig } from "@/lib/finance/chat";
 import type { SyncStatus } from "@/lib/finance/simplefin";
 import { LogOut, RefreshCw, X } from "lucide-react";
 import { signOut } from "next-auth/react";
@@ -47,7 +49,7 @@ export function Dashboard({
     connected,
     syncStatus,
     today,
-    chatEnabled,
+    ai,
 }: {
     accounts: Account[];
     transactions: Transaction[];
@@ -55,7 +57,7 @@ export function Dashboard({
     connected: boolean;
     syncStatus: SyncStatus | null;
     today: string;
-    chatEnabled: boolean;
+    ai: AiConfig | string;
 }) {
     const ranges = useMemo(() => presets(today), [today]);
     const [tab, setTab] = useState<(typeof TABS)[number]>(
@@ -88,6 +90,7 @@ export function Dashboard({
         return {
             rows,
             sum: totals(rows),
+            split: splitNet(rows, accounts),
             months: groupTotals(rows, (t) => t.date.slice(0, 7)).sort((a, b) =>
                 a.name.localeCompare(b.name),
             ),
@@ -106,6 +109,10 @@ export function Dashboard({
             (k) => ranges[k].from === filter.from && ranges[k].to === filter.to,
         ) ?? "Custom";
     const { income, spending, net } = view.sum;
+    const { cash, debtPaid } = view.split;
+    // Following money between accounts only adds up when nothing but dates is filtered.
+    const whole =
+        !filter.accountId && !filter.category && !filter.merchant && !filter.search;
     const chips = (["category", "merchant", "search"] as const).filter((k) => filter[k]);
 
     return (
@@ -182,7 +189,7 @@ export function Dashboard({
             )}
             {/* Kept mounted so switching tabs doesn't lose the conversation. */}
             <div hidden={tab !== "Chat"}>
-                <Chat enabled={chatEnabled} currency={currency} />
+                <Chat ai={ai} currency={currency} />
             </div>
 
             {tab === "Overview" && (
@@ -282,15 +289,20 @@ export function Dashboard({
                         </div>
                     )}
 
-                    <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                    <dl className="grid grid-cols-2 gap-4 lg:grid-flow-col lg:auto-cols-fr lg:grid-cols-none">
                         {[
                             ["Income", formatCents(income, currency)],
                             ["Spending", formatCents(spending, currency)],
-                            ["Net", formatCents(net, currency)],
-                            [
-                                "Savings rate",
-                                income > 0 ? `${Math.round((net / income) * 100)}%` : "n/a",
-                            ],
+                            ["Left after spending", formatCents(net, currency)],
+                            ...(whole
+                                ? [
+                                      [
+                                          debtPaid < 0 ? "Debt added" : "Debt paid down",
+                                          formatCents(Math.abs(debtPaid), currency),
+                                      ],
+                                      ["Kept in cash", formatCents(cash, currency)],
+                                  ]
+                                : []),
                         ].map(([label, value]) => (
                             <div key={label} className={card}>
                                 <dt className="text-sm text-slate-400">{label}</dt>
@@ -301,6 +313,8 @@ export function Dashboard({
                     <p className="text-xs text-slate-400">
                         Transfers and card payments aren&apos;t counted. Spending is net of
                         refunds.
+                        {whole &&
+                            " What's left went to paying down cards and credit lines, or stayed in your bank accounts."}
                         {syncStatus &&
                             ` Last sync: ${new Date(syncStatus.at).toLocaleString("en-CA", { timeZone: "America/Toronto", dateStyle: "medium", timeStyle: "short" })}`}
                     </p>

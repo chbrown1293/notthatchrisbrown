@@ -1,5 +1,6 @@
 "use client";
 
+import type { AiConfig } from "@/lib/finance/chat";
 import { Send, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { button, card, field, quiet } from "./ui";
@@ -22,7 +23,13 @@ const describe = (name: string, args: Record<string, unknown>) =>
         .map(([k, v]) => `${k}: ${v}`)
         .join(", ")}`.trim();
 
-export function Chat({ enabled, currency }: { enabled: boolean; currency: string }) {
+const PROVIDERS = {
+    claude: "your questions and the transactions it looks up are sent to Anthropic",
+    openai: "your questions and the transactions it looks up are sent to OpenAI",
+    ollama: "everything stays on this computer",
+};
+
+export function Chat({ ai, currency }: { ai: AiConfig | string; currency: string }) {
     const [messages, setMessages] = useState<Message[]>([]);
     const [input, setInput] = useState("");
     const [busy, setBusy] = useState(false);
@@ -34,14 +41,11 @@ export function Chat({ enabled, currency }: { enabled: boolean; currency: string
     }, [messages]);
     useEffect(() => () => abort.current?.abort(), []);
 
-    if (!enabled)
+    if (typeof ai === "string")
         return (
             <section className={card}>
                 <h2 className="mb-1 font-bold">Chat</h2>
-                <p className="text-sm text-slate-400">
-                    Chat runs on your Mac so your questions stay there. On your Mac, run{" "}
-                    <code>npm run dev</code> and open localhost:3000/finance.
-                </p>
+                <p className="text-sm text-slate-400">{ai}</p>
             </section>
         );
 
@@ -97,8 +101,8 @@ export function Chat({ enabled, currency }: { enabled: boolean; currency: string
         <section className={`${card} flex flex-col`}>
             <h2 className="mb-1 font-bold">Chat</h2>
             <p className="mb-4 text-sm text-slate-400">
-                Runs on this Mac. It can make mistakes, so check important numbers against
-                the dashboard.
+                Using {ai.model}: {PROVIDERS[ai.provider]}. It can make mistakes, so check
+                important numbers against the dashboard.
             </p>
             <div className="mb-4 max-h-[60vh] space-y-4 overflow-y-auto" aria-live="polite" aria-busy={busy}>
                 {messages.map((m, i) => (

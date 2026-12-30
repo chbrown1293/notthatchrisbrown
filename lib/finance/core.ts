@@ -41,6 +41,7 @@ export const CATEGORIES = [
     "Entertainment",
     "Travel",
     "Insurance",
+    "Loan payments",
     "Fees & interest",
     "E-transfers",
     "Cash",
@@ -251,27 +252,29 @@ export function withOccurrence(rows: CsvRow[]) {
 
 // ── Categories ───────────────────────────────────────────────────────────────
 
-// First match wins, so transfers come before everything else.
+// First match wins, so transfers come before everything else. RBC's "online banking
+// loan payment" pays your own credit line; other loan payments count as spending.
 const STARTER_RULES: [RegExp, string][] = [
     [
-        /payment[ -]*(thank you|received)|paiement.*merci|credit card (payment|pymt)|\b(visa|mastercard|mc|amex|american express)\b.*\b(payment|pymt|pmt|bill)\b|\b(payment|pymt|pmt|bill pay\w*)\b.*\b(visa|mastercard|amex|american express)\b|online (banking )?transfer|\btfr[- ]|(?<!\be[- ]?)transfer (to|from)/i,
+        /payment[ -]*(thank you|received)|paiement.*merci|credit card (payment|pymt)|\b(visa|mastercard|mc|amex|american express)\b.*\b(payment|pymt|pmt|bill)\b|\b(payment|pymt|pmt|bill pay\w*)\b.*\b(visa|mastercard|amex|american express)\b|online (banking )?transfer|online banking loan payment|(?<!\be[- ]?)\btfr[- ]|(?<!\be[- ]?)transfer (to|from)/i,
         TRANSFER,
     ],
     [/payroll|direct deposit|salary|\bpay\s?deposit|gst\/?hst|tax refund/i, INCOME],
     [/\be[- ]?(transfer|tfr|trf)/i, "E-transfers"],
+    [/\bln pymt\b|\bloan (payment|pymt|pmt)/i, "Loan payments"],
     [/\batm\b|cash withdrawal|abm withdrawal/i, "Cash"],
-    [/uber\s?\*?\s?eats|doordash|skip ?the ?dishes|restaurant|mcdonald|tim hortons|starbucks|subway|pizza|cafe|coffee|sushi|\bpub\b|\bgrill\b|a&w|wendy|burger|shawarma/i, "Restaurants"],
-    [/loblaw|sobeys|\bmetro\b|no ?frills|farm boy|food basics|freshco|longo|costco wholesale|walmart|superstore|safeway|iga\b|grocer|whole foods/i, "Groceries"],
-    [/uber|lyft|presto|oc ?transpo|\bttc\b|via rail|petro|esso|shell|ultramar|canadian tire gas|parking|\bgas\b/i, "Transport"],
-    [/netflix|spotify|disney|crave|apple\.com\/bill|google \*|youtube|openai|anthropic|claude|github|patreon|prime member/i, "Subscriptions"],
+    [/uber\s?\*?\s?eats|doordash|skip ?the ?dishes|restaurant|mcdonald|tim hortons|starbucks|subway|pizza|cafe|coffee|sushi|\bpub\b|\bgrill\b|a&w|wendy|burger|shawarma|bistro|bakery/i, "Restaurants"],
+    [/loblaw|sobeys|\bmetro\b|no ?frills|farm boy|food basics|freshco|longo|costco wholesale|walmart|superstore|safeway|iga\b|grocer|whole foods|save.?on.?foods|askews/i, "Groceries"],
+    [/uber|lyft|presto|oc ?transpo|\bttc\b|via rail|petro|esso|shell|ultramar|canadian tire gas|parking|\bgas\b|canco|centex|car wash|auto parts/i, "Transport"],
+    [/netflix|spotify|disney|crave|apple\.com\/bill|google \*|youtube|openai|anthropic|claude|github|patreon|prime member|name-?cheap|vercel|\brailway\b|amazon web services/i, "Subscriptions"],
     [/rogers|\bbell\b|telus|fido|koodo|freedom mobile|virgin plus|hydro|enbridge|internet|utilit/i, "Utilities & phone"],
-    [/insurance|assurance|manulife|sun ?life|intact/i, "Insurance"],
+    [/insurance|assurance|manulife|sun ?life|intact|balanceprotector/i, "Insurance"],
     [/\brent\b|mortgage|condo fee|property tax/i, "Housing"],
     [/pharm|shoppers drug|rexall|dental|dentist|clinic|physio|optical|medical/i, "Health"],
     [/air canada|westjet|porter air|airbnb|hotel|expedia|booking\.com|marriott|hilton/i, "Travel"],
-    [/cineplex|ticketmaster|steam|playstation|nintendo|xbox|\blcbo\b|beer store/i, "Entertainment"],
-    [/amazon|amzn|best buy|ikea|canadian tire|home depot|winners|indigo|etsy|ebay|dollarama/i, "Shopping"],
-    [/\bfee\b|\bfees\b|interest charge|purchase interest|service charge|nsf/i, "Fees & interest"],
+    [/cineplex|ticketmaster|steam|playstation|nintendo|xbox|\blcbo\b|beer store|liquor|cannabis/i, "Entertainment"],
+    [/amazon|amzn|best buy|ikea|canadian tire|home depot|winners|indigo|etsy|ebay|dollarama|apple\.com\/ca|staples|pet valu|hardware|\bgift\b/i, "Shopping"],
+    [/\bfee\b|\bfees\b|interest charge|purchase interest|overdraft interest|^interest$|service charge|nsf/i, "Fees & interest"],
 ];
 
 export function categorize(
@@ -286,13 +289,65 @@ export function categorize(
         .filter((r) => d.includes(r.pattern.toUpperCase()))
         .sort((a, b) => b.pattern.length - a.pattern.length)[0];
     if (own) return own.category;
+    // Money arriving on a card or credit line as a "payment" came from you.
+    if (kind === "credit" && amountCents > 0 && /payment|\bpmt\b/i.test(description))
+        return TRANSFER;
     for (const [re, category] of STARTER_RULES)
         if (re.test(description)) return category;
     return amountCents > 0 && kind === "bank" ? INCOME : UNCATEGORIZED;
 }
 
+const MATCHABLE = new Set([TRANSFER, "E-transfers", "Loan payments", INCOME, UNCATEGORIZED]);
+const MATCH_DAYS = 4;
+
+/**
+ * Finds money moved between your own accounts: the same amount leaving one and
+ * arriving in another within a few days. Returns the category for both sides:
+ * a transfer, except that paying interest on your own credit line is a real cost.
+ */
+// ponytail: greedy and O(outs × ins); index by amount if history gets huge.
+export function matchTransfers(
+    rows: {
+        id: string;
+        accountId: string;
+        currency: string;
+        date: string;
+        amountCents: number;
+        category: string;
+        description: string;
+    }[],
+): Map<string, string> {
+    const matched = new Map<string, string>();
+    const open = rows.filter((r) => MATCHABLE.has(r.category));
+    const ins = open.filter((r) => r.amountCents > 0);
+    const outs = open
+        .filter((r) => r.amountCents < 0)
+        .sort((a, b) => a.date.localeCompare(b.date));
+    const gap = (a: string, b: string) =>
+        Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
+    for (const out of outs) {
+        const best = ins
+            .filter(
+                (i) =>
+                    !matched.has(i.id) &&
+                    i.amountCents === -out.amountCents &&
+                    i.accountId !== out.accountId &&
+                    i.currency === out.currency &&
+                    gap(i.date, out.date) <= MATCH_DAYS,
+            )
+            .sort((a, b) => gap(a.date, out.date) - gap(b.date, out.date))[0];
+        if (!best) continue;
+        matched.set(best.id, TRANSFER);
+        matched.set(
+            out.id,
+            /interest/i.test(best.description) ? "Fees & interest" : TRANSFER,
+        );
+    }
+    return matched;
+}
+
 export function guessKind(name: string): Kind {
-    return /visa|master ?card|amex|american express|credit card|cobalt|platinum|\bcard\b/i.test(
+    return /visa|master ?card|amex|american express|credit card|cobalt|platinum|\bcard\b|credit line|line of credit|\bloans?\b/i.test(
         name,
     )
         ? "credit"
@@ -348,6 +403,18 @@ export function totals(transactions: Transaction[]) {
         else spending -= t.amountCents;
     }
     return { income, spending, net: income - spending };
+}
+
+/**
+ * Splits what's left after spending into cash that stayed in your bank accounts
+ * and debt paid down (negative = borrowed). Only meaningful across all accounts.
+ * A card payment still in transit already counts as debt paid down.
+ */
+export function splitNet(transactions: Transaction[], accounts: Account[]) {
+    const bank = new Set(accounts.filter((a) => a.kind === "bank").map((a) => a.id));
+    let cash = 0;
+    for (const t of transactions) if (bank.has(t.accountId)) cash += t.amountCents;
+    return { cash, debtPaid: totals(transactions).net - cash };
 }
 
 export function groupTotals(

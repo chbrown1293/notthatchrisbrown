@@ -3,6 +3,7 @@ import {
     createDecipheriv,
     createHash,
     randomBytes,
+    scrypt,
     timingSafeEqual,
 } from "node:crypto";
 
@@ -44,12 +45,40 @@ export function secretMatches(given: string | null, expected: string | undefined
 }
 
 /** The only check that decides who can see the finances. Fails closed. */
-export function isOwner(email: unknown, verified: unknown): boolean {
+export function isOwner(email: unknown): boolean {
     const owner = process.env.FINANCE_OWNER_EMAIL?.trim().toLowerCase();
     return (
-        !!owner &&
-        verified === true &&
-        typeof email === "string" &&
-        email.trim().toLowerCase() === owner
+        !!owner && typeof email === "string" && email.trim().toLowerCase() === owner
+    );
+}
+
+const derive = (password: string, salt: Buffer) =>
+    new Promise<Buffer>((resolve, reject) =>
+        scrypt(
+            password.normalize("NFKC"),
+            salt,
+            32,
+            { N: 2 ** 16, r: 8, p: 1, maxmem: 2 ** 27 },
+            (err, key) => (err ? reject(err) : resolve(key)),
+        ),
+    );
+
+export const MIN_PASSWORD = 14;
+
+export async function hashPassword(password: string): Promise<string> {
+    const salt = randomBytes(16);
+    const key = await derive(password, salt);
+    return `${salt.toString("base64url")}.${key.toString("base64url")}`;
+}
+
+/** Fails closed when the stored hash is missing or malformed. */
+export async function passwordMatches(password: unknown, stored: string | undefined) {
+    const [salt, key] = (stored ?? "").trim().split(".");
+    const expected = Buffer.from(key ?? "", "base64url");
+    if (typeof password !== "string" || password.length > 1000) return false;
+    if (!salt || expected.length !== 32) return false;
+    return timingSafeEqual(
+        await derive(password, Buffer.from(salt, "base64url")),
+        expected,
     );
 }

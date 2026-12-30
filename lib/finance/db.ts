@@ -2,6 +2,7 @@ import pg from "pg";
 import {
     categorize,
     guessKind,
+    matchTransfers,
     withOccurrence,
     type Account,
     type CsvMapping,
@@ -95,6 +96,24 @@ export async function setSetting(db: Db, key: string, value: string) {
     );
 }
 
+/** Counts tries per address in a 15-minute window. Counting first means parallel guesses can't slip past. */
+export async function countLoginAttempt(db: Db, address: string): Promise<number> {
+    await db.query(
+        "delete from settings where key like 'login:%' and updated_at < now() - interval '15 minutes'",
+    );
+    const { rows } = await db.query(
+        `insert into settings (key, value) values ($1, '1')
+         on conflict (key) do update set value = (settings.value::int + 1)::text
+         returning value::int as attempts`,
+        [`login:${sha256(address)}`],
+    );
+    return rows[0].attempts;
+}
+
+export async function clearLoginAttempts(db: Db, address: string) {
+    await db.query("delete from settings where key = $1", [`login:${sha256(address)}`]);
+}
+
 // ── Writes ───────────────────────────────────────────────────────────────────
 
 export type NewTransaction = CsvRow & { externalId: string };
@@ -176,6 +195,7 @@ export async function importCsv(
         accountId,
         JSON.stringify(mapping),
     ]);
+    await recategorize(db);
     return {
         added,
         alreadyThere: allowed.length - added,
@@ -216,20 +236,33 @@ export async function upsertSyncedAccount(
     return rows[0];
 }
 
-/** Re-applies rules to everything you haven't categorized by hand. */
+/** Re-applies rules and transfer matching to everything you haven't categorized by hand. */
 export async function recategorize(db: Db) {
     const rules = await getRules(db);
     const { rows } = await db.query(
         `select t.id::text as id, t.description, t.amount_cents::float8 as amount,
-                t.category, a.kind
-         from transactions t join accounts a on a.id = t.account_id
-         where not t.category_locked`,
+                t.category, t.category_locked as locked, t.date::text as date,
+                t.account_id as "accountId", a.kind, a.currency
+         from transactions t join accounts a on a.id = t.account_id`,
     );
-    const changed = rows
+    const next = rows.map((r) => ({
+        ...r,
+        amountCents: r.amount,
+        old: r.category,
+        // Your own choices (locked rows and rules) always win over matching.
+        yours:
+            r.locked ||
+            rules.some((u) => r.description.toUpperCase().includes(u.pattern.toUpperCase())),
+        category: r.locked
+            ? r.category
+            : categorize(r.description, r.amount, r.kind, rules),
+    }));
+    const transfers = matchTransfers(next);
+    const changed = next
         .map((r) => ({
             id: r.id,
-            old: r.category,
-            category: categorize(r.description, r.amount, r.kind, rules),
+            old: r.old,
+            category: (!r.yours && transfers.get(r.id)) || r.category,
         }))
         .filter((r) => r.category !== r.old);
     if (!changed.length) return;

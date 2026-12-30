@@ -1,6 +1,7 @@
 import { parseCents } from "./core.ts";
 import {
     getSetting,
+    recategorize,
     setSetting,
     transaction,
     upsertSyncedAccount,
@@ -189,6 +190,7 @@ export async function sync(db: Db): Promise<SyncStatus | "not-connected" | "too-
                 added += r.added;
                 r.problems.forEach((p) => problems.add(p));
             }
+            await recategorize(tx);
             return { added, problems: [...problems] };
         });
     } catch (e) {

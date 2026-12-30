@@ -106,7 +106,7 @@ function Accounts({ accounts, say }: { accounts: Account[]; say: Say }) {
     const kinds = (
         <>
             <option value="bank">Bank account</option>
-            <option value="credit">Credit card</option>
+            <option value="credit">Card or loan</option>
         </>
     );
     const update = (a: Account, change: Partial<Account>) =>
@@ -119,7 +119,7 @@ function Accounts({ accounts, say }: { accounts: Account[]; say: Say }) {
             <h2 className="mb-1 font-bold">Accounts</h2>
             <p className="mb-3 text-sm text-slate-400">
                 Check that each type is right: unrecognized deposits count as income on
-                a bank account but not on a credit card.
+                a bank account but not on a card, credit line or loan.
             </p>
             <ul className="mb-4 divide-y divide-white/5">
                 {accounts.map((a) => (

@@ -29,6 +29,7 @@ import { Investments } from "./Investments";
 import { LocalTime } from "./LocalTime";
 import { MoneyFlow } from "./MoneyFlow";
 import { Settings } from "./Settings";
+import { SuggestTags } from "./SuggestTags";
 import { Transactions } from "./Transactions";
 import { card, field, quiet } from "./ui";
 
@@ -464,6 +465,15 @@ export function Dashboard({
                         </ul>
                     </section>
 
+                    {typeof ai !== "string" && (
+                        <SuggestTags
+                            all={transactions}
+                            tags={tags}
+                            accounts={accounts}
+                            currency={currency}
+                            canSearch={ai.provider !== "ollama"}
+                        />
+                    )}
                     <Transactions
                         key={JSON.stringify(filter)}
                         rows={view.rows}

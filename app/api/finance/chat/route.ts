@@ -12,6 +12,7 @@ import { getAccounts, getDashboards, getSetting, getTags, getTransactions, pool 
 import { facts } from "@/lib/finance/facts";
 import { forChat } from "@/lib/finance/investments";
 import { currentInvestments } from "@/lib/finance/loadInvestments";
+import { loanPayoff } from "@/lib/finance/loan";
 import { answer, explain, type ChatMessage } from "@/lib/finance/providers";
 import { today } from "@/lib/finance/today";
 
@@ -97,6 +98,12 @@ export async function POST(request: Request) {
                             send({ type: "note", text: note });
                             return JSON.stringify({ shown_to_user: true, saved: false });
                         }
+                        if (name === "loan_payoff")
+                            try {
+                                return JSON.stringify(loanPayoff(args, today()));
+                            } catch (e) {
+                                return JSON.stringify({ error: (e as Error).message });
+                            }
                         if (name === "get_dashboard")
                             return JSON.stringify(getDashboardTool(args.id, dashboards));
                         if (name === "preview_dashboard") {

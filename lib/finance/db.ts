@@ -298,6 +298,24 @@ export async function recategorize(db: Db) {
 }
 
 /** Tags one transaction, or with a pattern everything past and future containing it. */
+/** Saves rules and applies them. Returns how many transactions got a tag. */
+export async function addRules(db: Db, rules: Rule[]) {
+    const waiting = async () =>
+        Number(
+            (await db.query("select count(*) as n from transactions where category = $1", [UNCATEGORIZED]))
+                .rows[0].n,
+        );
+    const before = await waiting();
+    for (const r of rules)
+        await db.query(
+            `insert into category_rules (pattern, category) values ($1, $2)
+             on conflict (pattern) do update set category = excluded.category`,
+            [r.pattern, r.category],
+        );
+    await recategorize(db);
+    return before - (await waiting());
+}
+
 export async function tagTransaction(
     db: Db,
     id: number,

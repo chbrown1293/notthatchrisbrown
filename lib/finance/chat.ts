@@ -12,6 +12,7 @@ import {
     type Transaction,
 } from "./core.ts";
 import { compileChart } from "./chart.ts";
+import { checkPage } from "./page.ts";
 import { columnsOf, runBlock, type Context } from "./dashboard.ts";
 import { dashboardInput, type DashboardDraft, type SavedDashboard } from "./dashboardSchema.ts";
 import { z } from "zod";
@@ -162,7 +163,18 @@ export function draftDashboard(
     const shown = draft.blocks.map((block, i) => {
         const label = `Block ${i + 1} (${block.type}${block.title ? `, ${block.title}` : ""})`;
         try {
-            const { rows, text } = runBlock(block, ctx);
+            const { rows, text, sources } = runBlock(block, ctx);
+            if (block.type === "html") {
+                checkPage(block.html);
+                return {
+                    block: label,
+                    sources: Object.entries(sources!).map(([name, rows]) => ({
+                        name,
+                        row_count: rows.length,
+                        first_rows: rows.slice(0, 5),
+                    })),
+                };
+            }
             let warnings: string[] | undefined;
             if (block.type === "chart") {
                 warnings = compileChart(block.spec, rows, columnsOf(block.data)).warnings;
@@ -351,6 +363,8 @@ Dashboards (only when asked for one, or for a chart):
 - If preview_dashboard returns an error, fix it and call it again. Check first_rows make sense. Then say in a sentence or two what you made; don't list the blocks.
 - Dates in rows are local date-times. Lines and areas: type "temporal". Monthly bars and heatmaps: type "ordinal" with timeUnit "yearmonth" and axis {"labelAngle":0}. Money axes: axis {"format":"$,.0f"}. Percent: format ".0%" on a ratio.
 - To plot several values together use transform [{"fold":["income","spending"],"as":["kind","dollars"]}].
+- Use an html block when asked for clicking, drill-down, a back button, switching views or any layout the other blocks can't do. You write the page and its behaviour, so never say an interaction isn't possible, and don't offer a lesser version. Put many similar charts in one html block with a loop. Use the simpler blocks for everything else.
+- You can't see or click the preview. After making an html block, say what to click and that you haven't tried it.
 - Prefer few, clear blocks. Start with one to four numbers at width third, then charts. No pie with more than 6 slices, and no two y scales. Sort bars by size with sort "-x" or "-y".${
         known &&
         `

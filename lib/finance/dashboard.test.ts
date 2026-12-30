@@ -14,7 +14,8 @@ import {
     runData,
     type Context,
 } from "./dashboard.ts";
-import type { Block, SummaryData } from "./dashboardSchema.ts";
+import { HTML_HELP, type Block, type SummaryData } from "./dashboardSchema.ts";
+import { pageDocument } from "./pageFrame.ts";
 import { getDashboards, renameTag, setDashboards, withDashboard } from "./db.ts";
 
 const account = (id: string, kind: "bank" | "credit", hidden = false, currency = "CAD") => ({
@@ -243,4 +244,39 @@ test("saving keeps the last version, and renaming a tag updates dashboards", asy
     const [saved] = await getDashboards(db);
     const filters = (saved.blocks[0] as { data: { filters: object } }).data.filters;
     assert.deepEqual(filters, { tags: ["Trips"], search: ["Travel"] });
+});
+
+test("the AI can write its own page, using the example it is given", () => {
+    const html = HTML_HELP.slice(HTML_HELP.indexOf('<div class="grid">'));
+    const by = (name: string, group_by: SummaryData["group_by"]) => ({
+        name,
+        data: { source: "summary", period: last3, group_by, values: [spending] },
+    });
+    const sources = [by("months", ["tag", "month"]), by("merchants", ["tag", "month", "merchant"])];
+    const draft = (block: object) =>
+        draftDashboard(
+            { name: "Tags", blocks: [{ type: "html", sources, html, ...block }] },
+            context(),
+            { saved: [], preview: null },
+        );
+    const good = draft({});
+    assert.ok(good.draft, JSON.stringify(good.result));
+    assert.match(JSON.stringify(good.result), /"name":"merchants","row_count":\d+/);
+    const fails = (block: object, why: RegExp) =>
+        assert.match(JSON.stringify(draft(block).result), why);
+    fails({ html: "<script>const a = ;</script>" }, /Script error/);
+    fails({ html: '<script src="https://example.com/a.js"></script>' }, /can't load anything/);
+    fails({ sources: [sources[0], sources[0]] }, /its own name/);
+});
+
+test("a page's data can't break out of its script, and its policy blocks the network", () => {
+    const page = pageDocument(
+        "<p>hi</p>",
+        { rows: [{ merchant: "</script><script>alert(1)</script>" }] },
+        "CAD",
+        "https://site.example",
+    );
+    assert.ok(!page.includes("<script>alert(1)"));
+    assert.match(page, /default-src 'none'/);
+    assert.ok(!page.includes("vega.min.js"), "chart libraries load only when used");
 });

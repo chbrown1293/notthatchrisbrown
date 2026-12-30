@@ -124,6 +124,34 @@ const common = {
     width: z.enum(["full", "half", "third"]).optional().describe("On wide screens; default full"),
 };
 
+export const HTML_HELP = `A page body you write: any HTML, <style> and <script>. For anything the other blocks can't do, such as clicking to drill down, switching views, buttons, tabs, sorting or custom layouts. It runs in a sealed frame: no internet, outside files, links or storage. It resizes to its content, so don't use vh units.
+Ready to use in scripts:
+- DATA.<source name>: rows. Dates look like "2026-11-01T00:00:00". Never type figures, dates or tag names into the page; take them from DATA so it stays current.
+- chart(element, vegaLiteSpec, rows, onClick?): draws any Vega-Lite spec (without data) and calls onClick(row) with the row whose mark was clicked. Themed, with tooltips. Calling it again on the element replaces it.
+- table(element, rows, [{field, title?, format?: "money"|"number"|"percent"|"month"|"date", total?: true}]): total adds a sum row.
+- money(n), monthName(date), dayName(date): text for display. COLORS: chart colours.
+Dark theme styles exist for h3, p, button, select, input, table, section (a card) and class "grid" (cards side by side). Put names from DATA in with textContent, not innerHTML.
+Example, one chart per tag where clicking a bar shows that month's totals by merchant and Back returns. Sources: months = spending by tag and month; merchants = spending by tag, month and merchant.
+<div class="grid"></div>
+<script>
+for (const tag of new Set(DATA.months.map(r => r.tag))) {
+  const box = document.createElement("section");
+  document.querySelector(".grid").append(box);
+  const show = (html, title) => { box.innerHTML = html + "<h3></h3><div></div>"; box.querySelector("h3").textContent = title; return box.querySelector("div"); };
+  const bars = () => chart(show("", tag), {mark: "bar", encoding: {
+    x: {field: "month", type: "ordinal", timeUnit: "yearmonth", title: null, axis: {labelAngle: 0}},
+    y: {field: "spending", type: "quantitative", title: null, axis: {format: "$,.0f"}}}},
+    DATA.months.filter(r => r.tag === tag), r => details(r.month));
+  const details = month => {
+    table(show("<button>Back</button>", tag + ", " + monthName(month)),
+      DATA.merchants.filter(r => r.tag === tag && r.month === month && r.spending),
+      [{field: "merchant"}, {field: "spending", format: "money", total: true}]);
+    box.querySelector("button").onclick = bars;
+  };
+  bars();
+}
+</script>`;
+
 const block = z.discriminatedUnion("type", [
     z.strictObject({
         type: z.literal("text"),
@@ -187,6 +215,16 @@ const block = z.discriminatedUnion("type", [
         type: z.literal("money_flow"),
         ...common,
         period,
+    }),
+    z.strictObject({
+        type: z.literal("html"),
+        ...common,
+        sources: z
+            .array(z.strictObject({ name, data }))
+            .min(1)
+            .max(8)
+            .describe("Live data the page gets as DATA.<name>, an array of rows"),
+        html: z.string().min(1).max(40_000).describe(HTML_HELP),
     }),
 ]);
 

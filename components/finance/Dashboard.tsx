@@ -145,7 +145,9 @@ export function Dashboard({
     const chips = (["category", "merchant", "search"] as const).filter((k) => filter[k]);
 
     return (
-        <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
+        <main
+            className={`mx-auto space-y-4 p-4 sm:p-6 ${tab === "Chat" && preview ? "max-w-[110rem]" : "max-w-6xl"}`}
+        >
             <header className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <h1 className="text-2xl font-black">Finance</h1>

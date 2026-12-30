@@ -311,7 +311,18 @@ export function Chat({
             />
         )}
 
-        <section hidden={view !== "Conversation"} className={card}>
+        {/* On wide screens the chat stays in view while the preview scrolls beside it. */}
+        <div
+            className={
+                preview && view === "Conversation"
+                    ? "grid items-start gap-4 lg:grid-cols-[minmax(20rem,2fr)_3fr]"
+                    : ""
+            }
+        >
+        <section
+            hidden={view !== "Conversation"}
+            className={`${card} min-w-0 ${preview ? "lg:sticky lg:top-4" : ""}`}
+        >
             <h2 className="mb-1 font-bold">Chat</h2>
             <p className="mb-4 text-sm text-slate-400">
                 Using {ai.model}: {PROVIDERS[ai.provider]}. It can make mistakes, so check
@@ -411,7 +422,7 @@ export function Chat({
             </form>
         </section>
             {preview && view === "Conversation" && (
-                <section aria-label="Dashboard preview" className="space-y-4">
+                <section aria-label="Dashboard preview" className="min-w-0 space-y-4">
                     <div className="flex flex-wrap items-center gap-2">
                         <h2 className="mr-auto font-bold">
                             {preview.id ? "Editing" : "Preview"}: {preview.name}
@@ -432,7 +443,7 @@ export function Chat({
                         </button>
                     </div>
                     <p className="text-sm text-slate-400">
-                        Not on your Dashboards tab yet. Ask for changes above, or save it. It also stays in this
+                        Not on your Dashboards tab yet. Ask for changes in the chat, or save it. It also stays in this
                         chat&apos;s Assets.
                     </p>
                     {saveError && (
@@ -440,9 +451,14 @@ export function Chat({
                             {saveError}
                         </p>
                     )}
-                    <Blocks blocks={preview.blocks} context={context} />
+                    <Blocks
+                        blocks={preview.blocks}
+                        context={context}
+                        onFix={busy ? undefined : send}
+                    />
                 </section>
             )}
+        </div>
         </div>
     );
 }

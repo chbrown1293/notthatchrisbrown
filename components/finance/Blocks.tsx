@@ -13,25 +13,39 @@ import {
 } from "@/lib/finance/dashboard";
 import type { Block, BlockData, Format } from "@/lib/finance/dashboardSchema";
 import { useMemo } from "react";
+import { HtmlBlock } from "./HtmlBlock";
 import { MoneyFlow } from "./MoneyFlow";
 import { card, INCOME_COLOR, SPENDING_COLOR } from "./ui";
 import { VegaChart } from "./VegaChart";
 
-const WIDTHS = { full: "md:col-span-6", half: "md:col-span-3", third: "md:col-span-2" };
+// Sized by the space the blocks have, not the screen: the chat shows them in a narrower column.
+const WIDTHS = { full: "@2xl:col-span-6", half: "@2xl:col-span-3", third: "@2xl:col-span-2" };
 
-export function Blocks({ blocks, context }: { blocks: Block[]; context: Context }) {
+type OnFix = (problem: string) => void;
+
+export function Blocks({
+    blocks,
+    context,
+    onFix,
+}: {
+    blocks: Block[];
+    context: Context;
+    onFix?: OnFix;
+}) {
     return (
-        <div className="grid gap-4 md:grid-cols-6">
-            {blocks.map((b, i) => (
-                <div key={i} className={`min-w-0 ${WIDTHS[b.width ?? "full"]}`}>
-                    <BlockView block={b} context={context} />
-                </div>
-            ))}
+        <div className="@container">
+            <div className="grid gap-4 @2xl:grid-cols-6">
+                {blocks.map((b, i) => (
+                    <div key={i} className={`min-w-0 ${WIDTHS[b.width ?? "full"]}`}>
+                        <BlockView block={b} context={context} onFix={onFix} />
+                    </div>
+                ))}
+            </div>
         </div>
     );
 }
 
-function BlockView({ block, context }: { block: Block; context: Context }) {
+function BlockView({ block, context, onFix }: { block: Block; context: Context; onFix?: OnFix }) {
     const { currency } = context;
     const result = useMemo(() => {
         try {
@@ -56,6 +70,29 @@ function BlockView({ block, context }: { block: Block; context: Context }) {
             </section>
         );
     const { rows } = result;
+
+    if (block.type === "html")
+        return (
+            <section className={card}>
+                {heading}
+                <HtmlBlock
+                    title={block.title ?? "Custom block"}
+                    html={block.html}
+                    sources={result.sources!}
+                    currency={currency}
+                    onFix={onFix}
+                />
+                <details className="mt-3 text-sm">
+                    <summary className="cursor-pointer text-slate-300">Show the numbers</summary>
+                    {block.sources.map((s) => (
+                        <div key={s.name} className="mt-3">
+                            <h4 className="text-slate-400">{s.name.replaceAll("_", " ")}</h4>
+                            <Table data={s.data} rows={result.sources![s.name]} currency={currency} />
+                        </div>
+                    ))}
+                </details>
+            </section>
+        );
 
     if (block.type === "money_flow") {
         const { from, to } = resolvePeriod(block.period, context);

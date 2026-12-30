@@ -5,6 +5,9 @@ const privateHeaders = [
   { key: "X-Frame-Options", value: "DENY" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "same-origin" },
+  // AI-written dashboard pages live in srcdoc frames. This stops them from
+  // navigating to another site, which is the one way out their own policy can't block.
+  { key: "Content-Security-Policy", value: "frame-src 'none'" },
 ];
 
 const nextConfig: NextConfig = {

@@ -13,8 +13,10 @@ import { decrypt, encrypt } from "./secrets.ts";
 import { localDay } from "./today.ts";
 
 // SimpleFIN allows 24 requests a day and recommends at most 45 days per request.
-// Two requests per sync, at most every 2 hours, can't exceed that.
+// Two requests per sync, so the daily cap keeps retries under that limit.
 const COOLDOWN = "2 hours";
+const RETRY_COOLDOWN = "5 minutes"; // when the last sync failed or missed a bank
+export const SYNCS_PER_DAY = 11;
 const DAYS_PER_REQUEST = 44;
 // ponytail: every sync re-reads the whole window, so a bank that was signed out
 // for weeks fills itself in. Going 90+ days without a sync leaves a gap (use CSV).
@@ -135,8 +137,6 @@ export async function applyAccountSet(db: Db, set: AccountSet) {
 }
 
 /** fetch reports every network failure as a TypeError and keeps the reason in `cause`. */
-class Unreachable extends Error {}
-
 async function request(url: URL, auth: string, retryMs: number): Promise<Response> {
     for (let attempt = 1; ; attempt++) {
         try {
@@ -150,8 +150,8 @@ async function request(url: URL, auth: string, retryMs: number): Promise<Respons
             if (!(e instanceof TypeError)) throw e;
             if (attempt === 2) {
                 const cause = e.cause as { code?: string; message?: string } | undefined;
-                throw new Unreachable(
-                    `Couldn't reach SimpleFIN (${cause?.code ?? cause?.message ?? e.message}). Your banks weren't checked. Try again in 5 minutes.`,
+                throw new Error(
+                    `Couldn't reach SimpleFIN (${cause?.code ?? cause?.message ?? e.message}). Your banks weren't checked.`,
                 );
             }
             await new Promise((r) => setTimeout(r, retryMs));
@@ -162,9 +162,18 @@ async function request(url: URL, auth: string, retryMs: number): Promise<Respons
 /** Shared by the daily cron and the button, limited by an atomic cooldown. */
 export async function claimSync(db: Db): Promise<boolean> {
     const { rows } = await db.query(
-        `insert into settings (key, value) values ('sync_attempt', '')
-         on conflict (key) do update set updated_at = now()
-         where settings.updated_at < now() - interval '${COOLDOWN}'
+        // The value counts today's syncs (UTC), as "2026-01-31 4".
+        `insert into settings (key, value)
+         values ('sync_attempt', (now() at time zone 'utc')::date || ' 1')
+         on conflict (key) do update set updated_at = now(), value =
+             case when split_part(settings.value, ' ', 1) = (now() at time zone 'utc')::date::text
+                 then split_part(settings.value, ' ', 1) || ' ' || split_part(settings.value, ' ', 2)::int + 1
+                 else excluded.value end
+         where settings.updated_at < now() - case
+                 when (select jsonb_array_length(s.value::jsonb -> 'problems')
+                       from settings s where s.key = 'sync_status') > 0
+                 then interval '${RETRY_COOLDOWN}' else interval '${COOLDOWN}' end
+             and settings.value <> (now() at time zone 'utc')::date || ' ${SYNCS_PER_DAY}'
          returning key`,
     );
     return rows.length > 0;
@@ -216,12 +225,6 @@ export async function sync(db: Db, retryMs = 2000): Promise<SyncStatus | "not-co
         });
     } catch (e) {
         ok = false;
-        // Nothing was synced, so don't make the owner wait out the full cooldown.
-        if (e instanceof Unreachable)
-            await db.query(
-                `update settings set updated_at = now() - interval '${COOLDOWN}' + interval '5 minutes'
-                 where key = 'sync_attempt'`,
-            );
         // Our own messages and network errors only; the access URL is never in them.
         const message = e instanceof Error ? e.message : "Sync failed";
         result = { added: 0, problems: [message.replace(/https?:\/\/\S+/g, "[url]")] };

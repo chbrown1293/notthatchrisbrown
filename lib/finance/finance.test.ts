@@ -418,6 +418,30 @@ test("a failed sync keeps the last successful refresh time", async () => {
     assert.equal(failed.problems.length, 1);
 });
 
+test("a dropped connection is retried, explained, and doesn't use up the cooldown", async (t) => {
+    await setSetting(db, "simplefin_access", encrypt("https://u:p@beta-bridge.simplefin.org/x"));
+    const age = (interval: string) =>
+        db.query("update settings set updated_at = now() - $1::interval where key = 'sync_attempt'", [interval]);
+    await age("3 hours");
+    const drop = () => Promise.reject(new TypeError("fetch failed", { cause: { code: "ECONNRESET" } }));
+    const mock = t.mock.method(globalThis, "fetch", drop);
+    const failed = await sync(db, 0);
+    assert.ok(typeof failed === "object");
+    assert.equal(mock.mock.callCount(), 2);
+    assert.match(failed.problems[0], /Couldn't reach SimpleFIN \(ECONNRESET\)/);
+    assert.equal(await sync(db, 0), "too-soon");
+    await db.query("update settings set updated_at = updated_at - interval '6 minutes' where key = 'sync_attempt'");
+
+    let calls = 0;
+    mock.mock.mockImplementation(() =>
+        calls++ ? Promise.resolve(Response.json({ accounts: [] })) : drop());
+    const recovered = await sync(db, 0);
+    assert.ok(typeof recovered === "object");
+    // One retry, then the second date range. Saving needs a real pool, which tests don't have.
+    assert.equal(calls, 3);
+    assert.doesNotMatch(recovered.problems.join(), /reach SimpleFIN/);
+});
+
 test("only SimpleFIN addresses are contacted", () => {
     checkUrl("https://u:p@beta-bridge.simplefin.org/simplefin");
     for (const bad of [

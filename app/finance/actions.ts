@@ -85,7 +85,7 @@ export async function syncNow(): Promise<Result> {
         if (r === "too-soon")
             return {
                 ok: false,
-                message: "Already synced within the last 2 hours. Banks update about once a day.",
+                message: "A sync was tried recently, so please wait: up to 2 hours, or 5 minutes if SimpleFIN couldn't be reached. Banks update about once a day.",
             };
         return {
             ok: r.ok,

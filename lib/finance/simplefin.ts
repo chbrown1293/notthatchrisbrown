@@ -134,6 +134,31 @@ export async function applyAccountSet(db: Db, set: AccountSet) {
     return { added, problems };
 }
 
+/** fetch reports every network failure as a TypeError and keeps the reason in `cause`. */
+class Unreachable extends Error {}
+
+async function request(url: URL, auth: string, retryMs: number): Promise<Response> {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await fetch(url, {
+                headers: { Authorization: `Basic ${auth}` },
+                redirect: "error",
+                cache: "no-store",
+                signal: AbortSignal.timeout(50_000),
+            });
+        } catch (e) {
+            if (!(e instanceof TypeError)) throw e;
+            if (attempt === 2) {
+                const cause = e.cause as { code?: string; message?: string } | undefined;
+                throw new Unreachable(
+                    `Couldn't reach SimpleFIN (${cause?.code ?? cause?.message ?? e.message}). Your banks weren't checked. Try again in 5 minutes.`,
+                );
+            }
+            await new Promise((r) => setTimeout(r, retryMs));
+        }
+    }
+}
+
 /** Shared by the daily cron and the button, limited by an atomic cooldown. */
 export async function claimSync(db: Db): Promise<boolean> {
     const { rows } = await db.query(
@@ -145,7 +170,7 @@ export async function claimSync(db: Db): Promise<boolean> {
     return rows.length > 0;
 }
 
-export async function sync(db: Db): Promise<SyncStatus | "not-connected" | "too-soon"> {
+export async function sync(db: Db, retryMs = 2000): Promise<SyncStatus | "not-connected" | "too-soon"> {
     const sealed = await getSetting(db, "simplefin_access");
     if (!sealed) return "not-connected";
     if (!(await claimSync(db))) return "too-soon";
@@ -154,7 +179,9 @@ export async function sync(db: Db): Promise<SyncStatus | "not-connected" | "too-
     let ok = true;
     try {
         const url = checkUrl(decrypt(sealed));
-        const auth = `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`;
+        const auth = Buffer.from(
+            `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`,
+        ).toString("base64");
         url.username = url.password = "";
         url.pathname = url.pathname.replace(/\/$/, "") + "/accounts";
         const now = Math.floor(Date.now() / 1000);
@@ -164,14 +191,7 @@ export async function sync(db: Db): Promise<SyncStatus | "not-connected" | "too-
             url.search =
                 `?version=2&start-date=${now - back * 86400}` +
                 (end > 0 ? `&end-date=${now - end * 86400}` : "");
-            const res = await fetch(url, {
-                headers: {
-                    Authorization: `Basic ${Buffer.from(auth).toString("base64")}`,
-                },
-                redirect: "error",
-                cache: "no-store",
-                signal: AbortSignal.timeout(50_000),
-            });
+            const res = await request(url, auth, retryMs);
             if (res.status === 403)
                 throw new Error(
                     "SimpleFIN access was revoked. Connect again with a new token.",
@@ -196,6 +216,12 @@ export async function sync(db: Db): Promise<SyncStatus | "not-connected" | "too-
         });
     } catch (e) {
         ok = false;
+        // Nothing was synced, so don't make the owner wait out the full cooldown.
+        if (e instanceof Unreachable)
+            await db.query(
+                `update settings set updated_at = now() - interval '${COOLDOWN}' + interval '5 minutes'
+                 where key = 'sync_attempt'`,
+            );
         // Our own messages and network errors only; the access URL is never in them.
         const message = e instanceof Error ? e.message : "Sync failed";
         result = { added: 0, problems: [message.replace(/https?:\/\/\S+/g, "[url]")] };

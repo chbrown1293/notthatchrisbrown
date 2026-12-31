@@ -45,7 +45,7 @@ import {
     passwordMatches,
     secretMatches,
 } from "./secrets.ts";
-import { applyAccountSet, checkUrl, claimSync, sync } from "./simplefin.ts";
+import { applyAccountSet, checkUrl, claimSync, sync, SYNCS_PER_DAY } from "./simplefin.ts";
 
 process.env.FINANCE_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
 
@@ -401,6 +401,25 @@ test("sync cooldown", async () => {
     await db.query("update settings set updated_at = now() - interval '121 minutes'");
     assert.equal(await claimSync(db), true);
     await setSetting(db, "x", "y");
+});
+
+test("a sync that missed a bank can be retried sooner, up to the daily limit", async () => {
+    const status = (problems: string[]) =>
+        setSetting(db, "sync_status", JSON.stringify({ at: null, ok: true, added: 0, problems }));
+    const tryAfter = async (wait: string) => {
+        await db.query("update settings set updated_at = now() - $1::interval where key = 'sync_attempt'", [wait]);
+        return claimSync(db);
+    };
+    await db.query("delete from settings where key = 'sync_attempt'");
+    assert.equal(await claimSync(db), true);
+    await status([]);
+    assert.equal(await tryAfter("6 minutes"), false);
+    await status(["Bank needs you to sign in"]);
+    assert.equal(await tryAfter("4 minutes"), false);
+    for (let n = 2; n <= SYNCS_PER_DAY; n++) assert.equal(await tryAfter("6 minutes"), true);
+    assert.equal(await tryAfter("6 minutes"), false);
+    await db.query("update settings set value = '2020-01-01 11' where key = 'sync_attempt'");
+    assert.equal(await tryAfter("6 minutes"), true);
 });
 
 test("a failed sync keeps the last successful refresh time", async () => {

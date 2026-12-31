@@ -39,7 +39,7 @@ import {
 import { aiConfig } from "@/lib/finance/chat";
 import { parseManual } from "@/lib/finance/investments";
 import { answer, explain } from "@/lib/finance/providers";
-import { connect, sync } from "@/lib/finance/simplefin";
+import { connect, sync, SYNCS_PER_DAY } from "@/lib/finance/simplefin";
 import {
     applyLookUp,
     applySuggestions,
@@ -85,12 +85,12 @@ export async function syncNow(): Promise<Result> {
         if (r === "too-soon")
             return {
                 ok: false,
-                message: "A sync was tried recently, so please wait: up to 2 hours, or 5 minutes if SimpleFIN couldn't be reached. Banks update about once a day.",
+                message: `Please wait a little. You can sync again 2 hours after a full sync, or 5 minutes after one that missed a bank, up to ${SYNCS_PER_DAY} times a day.`,
             };
         return {
             ok: r.ok,
             message: r.ok
-                ? `Synced. ${r.added} new transaction${r.added === 1 ? "" : "s"}.`
+                ? `Synced. ${r.added} new transaction${r.added === 1 ? "" : "s"}.${r.problems.length ? " Something was missed, so you can try again in 5 minutes." : ""}`
                 : r.problems.join(" "),
         };
     } catch (e) {
